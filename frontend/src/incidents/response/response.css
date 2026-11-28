@@ -1,7 +1,10 @@
 .response-kanban { grid-template-columns:repeat(5,minmax(0,1fr)); }
+.response-kanban .kanban-column-header { min-height:3.5rem; }
 @media (min-width:901px) and (max-width:1250px) {
   .response-kanban { grid-template-columns:repeat(5,minmax(12rem,1fr)); overflow-x:auto; padding-bottom:.5rem; }
 }
 @media (max-width:900px) {
   .response-kanban { grid-template-columns:minmax(0,1fr); }
+  .response-kanban .kanban-column { min-height:0; height:auto; }
+  .response-kanban .kanban-scroll { min-height:4rem; max-height:28rem; }
 }

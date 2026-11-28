@@ -8,7 +8,7 @@ class RuleError(ValueError):
     pass
 
 
-def compile_rules(directory):
+def load_collection(directory):
     paths = sorted([*directory.rglob("*.yml"), *directory.rglob("*.yaml")])
     if not paths:
         raise RuleError("No Sigma rules found")
@@ -30,6 +30,14 @@ def compile_rules(directory):
     try:
         collection = SigmaCollection(documents)
         collection.resolve_rule_references()
+        return collection
+    except Exception as exc:
+        raise RuleError(f"Incompatible Sigma collection: {type(exc).__name__}") from None
+
+
+def compile_rules(directory):
+    collection = load_collection(directory)
+    try:
         return json.loads(sqliteBackend(event_id_field="id_evento", collate_nocase=True).convert(collection, "zircolite"))
     except Exception as exc:
         raise RuleError(f"Incompatible Sigma collection: {type(exc).__name__}") from None

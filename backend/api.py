@@ -107,10 +107,21 @@ async def lifespan(app: FastAPI):
               if os.getenv("MAIL_OUTBOX_ENABLED", "true").lower() == "true" else None)
     from .incident_automation import drain
     automation = asyncio.create_task(drain(app)) if "incidente_borrador" in tables else None
+    sigma = None
+    app.state.sigma_rules, app.state.sigma_error = None, None
+    if "sigma_trabajo" in tables and os.getenv("SIGMA_ENABLED", "false").lower() == "true":
+        from .detection.service import prepare, drain as drain_sigma
+        try:
+            compiled, policy = await run_in_threadpool(prepare, app)
+            sigma = asyncio.create_task(drain_sigma(app, compiled, policy))
+            app.state.sigma_error = None
+        except Exception as exc:
+            app.state.sigma_rules = None
+            app.state.sigma_error = type(exc).__name__
     try:
         yield
     finally:
-        workers = [task for task in (outbox, automation) if task is not None]
+        workers = [task for task in (outbox, automation, sigma) if task is not None]
         for task in workers:
             task.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
@@ -231,6 +242,10 @@ from fastapi.responses import JSONResponse
 app.include_router(auth_router)
 app.include_router(safeguards_router)
 app.include_router(incidents_router)
+from .detection.routes import router as sigma_router
+app.include_router(sigma_router)
+from .incident_relations import router as incident_relations_router
+app.include_router(incident_relations_router)
 app.include_router(incident_response_router)
 app.include_router(incident_response_board)
 app.include_router(incident_drafts)

@@ -810,42 +810,16 @@ def get_analysis(id_analisis: UUID):
 
 @app.post("/api/analisis/{id_analisis}/evaluacion-incidente", dependencies=[Depends(local_only)])
 def review_incident(id_analisis: UUID, decision: IncidentDecision, request: Request):
-    analysis = table("analisis_llm")
-    with app.state.engine.begin() as conn:
-        _, actor = require_admin(conn, request)
-        row = conn.execute(select(analysis).where(analysis.c.id_analisis == id_analisis,
-            analysis.c.id_sesion.in_(sensor_sessions())).with_for_update()).mappings().first()
-        if row is None:
+    # Historical JSON decisions remain readable; all new decisions use the D1 aggregate.
+    with app.state.engine.connect() as conn:
+        require_admin(conn, request)
+        analysis = table("analisis_llm")
+        sid = conn.scalar(select(analysis.c.id_sesion).where(analysis.c.id_analisis == id_analisis,
+            analysis.c.id_sesion.in_(sensor_sessions())))
+        if sid is None:
             raise HTTPException(404, "Análisis no encontrado")
-        if row.estado != "completado":
-            raise HTTPException(409, "Se requiere un análisis completado")
-        payload = dict(row.resultado_estructurado or {})
-        assessment = dict(payload.get("evaluacion_incidente") or {})
-        if not assessment:
-            raise HTTPException(409, "El análisis histórico requiere preparar su evaluación")
-        revisions = list(assessment.get("revisiones", []))
-        if decision.revision_esperada != len(revisions):
-            raise HTTPException(409, "La evaluación cambió. Recargue antes de guardar")
-        valid_ids = {int(eid) for eid in assessment["eventos"]}
-        try:
-            validate_decision(decision, valid_ids)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-        revision = {**decision.model_dump(exclude={"revision_esperada"}), "eventos": [str(eid) for eid in decision.eventos],
-                    "revisado_por": str(actor.id_usuario), "revisado_en": datetime.now(timezone.utc).isoformat()}
-        redactor = session_redactors(conn, table("evento"), [row.id_sesion])[row.id_sesion]
-        revisions.append(redactor.payload(revision))
-        assessment.update(revisiones=revisions, estado=decision.estado, clasificacion=decision.decision,
-                          severidad=decision.severidad)
-        payload["evaluacion_incidente"] = assessment
-        conn.execute(analysis.update().where(analysis.c.id_analisis == id_analisis).values(
-            resultado_estructurado=payload, actualizado_en=func.clock_timestamp()))
-        audit(conn, request, "evaluacion_incidente_revisada", actor=actor.id_usuario,
-              reason=f"{id_analisis}:{decision.decision}:{decision.estado}")
-        sessions = table("sesion")
-        sensor = conn.scalar(select(sessions.c.id_honeypot).where(sessions.c.id_sesion == row.id_sesion))
-        notify_change(conn, [sensor], "analisis")
-    return redactor.payload(assessment)
+    raise HTTPException(409, {"mensaje": "Registre la decisión en el expediente de incidentes; el cierre pertenece al plan de respuesta.",
+                             "destino": f"/incidentes?id_sesion={sid}&analisis={id_analisis}"})
 
 
 @app.post("/api/analisis/{id_analisis}/preparar-evaluacion", dependencies=[Depends(local_only)])

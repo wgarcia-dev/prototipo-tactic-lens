@@ -217,7 +217,7 @@ function Antecedents({plan,path,admin,done}:{plan:Plan;path:string;admin:boolean
 
 export function ResponseBoardPage() {
   const archive=useLegacySafeguards()
-  return <div className="space-y-5"><header className="border-b line pb-4">
+  return <div className="response-workspace space-y-5"><header className="border-b line pb-4">
     <h1 className="text-2xl font-bold">Respuesta a incidentes</h1>
     <div className="flex flex-wrap gap-4 mt-2"><Link className="accent underline" to="/incidentes">Ver incidentes</Link>
       <Link className="accent underline" to="/salvaguardas">{archive?.archivo_activo?'Historial de salvaguardas':'Salvaguardas y conciliación'}</Link></div>
@@ -248,7 +248,7 @@ function IncidentResponse({id}:{id:string}) {
     :<p role="status">Cargando respuesta…</p>
   const editable=plan.estado==='en_respuesta'&&!plan.desactualizada
   const formKey=plan.revision_respuesta+':'+plan.revision_evaluacion_actual
-  return <div className="space-y-5">
+  return <div className="response-workspace space-y-5">
     <header className="border-b line pb-4 space-y-2">
       <div className="flex flex-wrap gap-3"><Link className="accent underline" to="/respuesta-incidentes">Tablero de respuesta</Link>
         <Link className="accent underline" to={'/incidentes/'+id}>Evaluación del incidente</Link></div>

@@ -1,4 +1,6 @@
 from typing import Annotated, Literal
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -32,6 +34,51 @@ def tables_from(request):
     return tables
 
 
+class IncorporateSigma(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    revision_esperada: int = Field(ge=1,strict=True)
+    motivo: Reason
+
+
+@router.get('/{id_incidente}/sigma-pendiente')
+def pending_sigma(id_incidente: UUID,request: Request):
+    from .detection.review import pending
+    tables=tables_from(request)
+    if 'sigma_incidente' not in tables:
+        return {'detecciones':0,'eventos':[]}
+    with request.app.state.engine.connect() as conn:
+        row=lock_incident(conn,tables,sensor_ids(),id_incidente)
+        if row is None:
+            raise HTTPException(404,'Incidente no encontrado')
+        view=evaluation_view(conn,tables,row,None)
+        findings=pending(conn,tables,view)
+        return {'detecciones':len(findings),'eventos':sorted({eid for d in findings for eid in d['event_ids']})}
+
+
+@router.post('/{id_incidente}/incorporar-sigma')
+def incorporate_sigma(id_incidente: UUID,body: IncorporateSigma,request: Request):
+    from .detection.review import incorporate
+    from .detection.service import configured_policy
+    tables=tables_from(request)
+    if 'sigma_incidente' not in tables:
+        raise HTTPException(503,'Sigma no está instalado')
+    with request.app.state.engine.begin() as conn:
+        _,actor=require_admin(conn,request)
+        lock_registration(conn)
+        row=lock_incident(conn,tables,sensor_ids(),id_incidente,True)
+        if row is None:
+            raise HTTPException(404,'Incidente no encontrado')
+        view=evaluation_view(conn,tables,row,None)
+        if view['revision_actual']!=body.revision_esperada or not view['evidencia_verificable']:
+            raise HTTPException(409,'La evaluación cambió o su evidencia no es verificable')
+        changed=incorporate(conn,tables,sensor_ids(),request.app.state.instances,view,actor.id_usuario,body.motivo,
+                            policy=configured_policy())
+        if changed:
+            audit(conn,request,'incidente_evidencia_sigma_incorporada',actor=actor.id_usuario,
+                  reason=str(id_incidente),revision=row.revision_actual+1)
+        return read(request,conn,id_incidente)
+
+
 def base_query(tables):
     i, e = tables["incidente"], tables["incidente_evaluacion"]
     return (select(i.c.id_incidente, i.c.revision_actual, i.c.actualizado_en, i.c.creado_en,
@@ -61,6 +108,8 @@ def scoped_redact(conn, tables, rows):
 def browse(request: Request, q: Annotated[str, Query(max_length=100)] = "",
            decision: Decision | None = None, severidad: Severity | None = None, prioridad: Priority | None = None,
            modalidad: Mode | None = None, id_sesion: UUID | None = None,
+           desde: date | None = None, hasta: date | None = None,
+           clasificacion: Annotated[str,Query(max_length=100)] = '',
            orden: Literal["recientes", "antiguos", "severidad"] = "recientes",
            limite: Annotated[int, Query(ge=1, le=100)] = 25, cursor: Annotated[str | None, Query(max_length=1024)] = None):
     from datetime import datetime
@@ -68,6 +117,16 @@ def browse(request: Request, q: Annotated[str, Query(max_length=100)] = "",
     tables = tables_from(request)
     i, e, link, session = (tables[key] for key in ("incidente", "incidente_evaluacion", "incidente_sesion", "sesion"))
     query = base_query(tables)
+    if desde and hasta and desde > hasta:
+        raise HTTPException(422,'El inicio debe ser anterior al fin')
+    if desde:
+        query = query.where(i.c.actualizado_en >= datetime.combine(desde,time.min,ZoneInfo('America/Guayaquil')))
+    if hasta:
+        if hasta == date.max:
+            raise HTTPException(422,'Fecha final fuera de rango')
+        query = query.where(i.c.actualizado_en < datetime.combine(hasta+timedelta(days=1),time.min,ZoneInfo('America/Guayaquil')))
+    if clasificacion:
+        query = query.where(e.c.clasificacion.icontains(clasificacion.strip(),autoescape=True))
     for column, value in ((e.c.decision, decision), (e.c.severidad, severidad), (e.c.prioridad, prioridad)):
         if value:
             query = query.where(column == value)
@@ -85,7 +144,8 @@ def browse(request: Request, q: Annotated[str, Query(max_length=100)] = "",
     rank = case({s: n for n, s in enumerate(SEVERITIES, 1)}, value=e.c.severidad, else_=0)
     positions = (rank, i.c.actualizado_en, i.c.id_incidente) if orden == "severidad" else (i.c.actualizado_en, i.c.id_incidente)
     signer = URLSafeSerializer(request.app.state.auth_settings.secret, salt="incidentes-lista-v1")
-    filters = [q, decision, severidad, prioridad, modalidad, str(id_sesion or ""), orden]
+    filters = [q, decision, severidad, prioridad, modalidad, str(id_sesion or ""), orden,
+               str(desde or ''),str(hasta or ''),clasificacion]
     if cursor:
         try:
             token = signer.loads(cursor)
@@ -117,7 +177,15 @@ def dashboard(request: Request):
         rows = conn.execute(select(base.c.decision, base.c.severidad, func.count().label("total"))
                             .group_by(base.c.decision, base.c.severidad).order_by(base.c.decision, base.c.severidad)).mappings()
         data = [dict(row) for row in rows]
+        priorities = dict(conn.execute(select(base.c.prioridad,func.count()).group_by(base.c.prioridad)).all())
+        classifications = dict(conn.execute(select(base.c.clasificacion,func.count()).group_by(base.c.clasificacion)).all())
+        modalities = dict(conn.execute(select(*(func.count().filter(base.c.modalidades.contains([mode])).label(mode)
+            for mode in ('cowrie_shell','cowrie_proxy','cowrie_llm','desconocido'))).select_from(base)).mappings().one())
+        evolution = [dict(row) for row in conn.execute(select(func.date(base.c.actualizado_en).label('fecha'),
+            func.count().label('total')).group_by(func.date(base.c.actualizado_en))
+            .order_by(func.date(base.c.actualizado_en).desc()).limit(30)).mappings()]
     return {"total": sum(row["total"] for row in data), "distribucion": data,
+            "prioridades":priorities,"clasificaciones":classifications,"modalidades":modalities,"evolucion_actualizaciones":evolution,
             "poblacion": "Evaluaciones vigentes, sensores autorizados", "retrospectiva_disponible": True}
 
 
@@ -258,6 +326,7 @@ class Review(BaseModel):
     prioridad: Priority
     motivo: Reason
     resumen: Reason
+    clasificacion: Annotated[str,StringConstraints(strip_whitespace=True,min_length=3,max_length=200)] | None = None
     impacto_confirmado: Reason | None = None
     corroboracion: Reason | None = None
     recursos_confirmados: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=160)]] = Field(
@@ -293,7 +362,7 @@ def review(id_incidente: UUID, body: Review, request: Request):
             raise HTTPException(409, "La evidencia cambió durante la revisión")
         revision = incident.revision_actual + 1
         fields = {"decision": body.decision, "severidad": body.severidad, "prioridad": body.prioridad,
-                  "clasificacion": current["clasificacion"], "titulo": current["titulo"], "resumen": body.resumen,
+                  "clasificacion": body.clasificacion or current["clasificacion"], "titulo": current["titulo"], "resumen": body.resumen,
                   "id_actor": actor.id_usuario, "detalle": {**current["detalle"], "origen": "revision_humana",
                       "motivo": body.motivo, "impacto_confirmado": body.impacto_confirmado,
                       "corroboracion": body.corroboracion, "recursos_confirmados": body.recursos_confirmados,

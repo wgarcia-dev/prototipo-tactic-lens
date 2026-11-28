@@ -332,3 +332,25 @@ FROM honeypot.evento ORDER BY fecha_hora DESC LIMIT 20;
 Desde la raíz: `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`. Desde `frontend/`: `npm.cmd test` y `npm.cmd run build`. Las pruebas usan dobles del proveedor para validar reutilización, fallos y concurrencia; no prueban la cuenta real de DeepSeek ni la VM del compañero.
 
 `.gitignore` excluye `.env`, `frontend/.env.local`, entornos virtuales, dependencias y compilados. Antes de publicar use `git status --short` y `git check-ignore .env frontend/.env.local`. No suba logs Cowrie, respaldos con credenciales capturadas ni claves. Genere una clave de ingesta por instalación; si alguna se compartió anteriormente, rótela en ambos equipos y reinicie los procesos. Ejecute Cowrie como usuario dedicado, restrinja el firewall a la VM y mantenga separadas las credenciales de Ubuntu y las del honeypot. Para exponer este prototipo fuera del laboratorio configure HTTPS, cookies Secure, SMTP TLS, custodia de claves y permisos mínimos de PostgreSQL según [la guía de autenticación](docs/AUTENTICACION.md). La autorización web ya se aplica por roles y exige MFA.
+## Entrega de incidentes y respuesta · noviembre de 2026
+
+El alcance de los dos desarrolladores se define en [VERIFICAR_IMPLEMENTACION.md](VERIFICAR_IMPLEMENTACION.md). Para reproducir la integración, consultar [Sigma en el flujo principal](docs/SIGMA_FLUJO_PRINCIPAL.md). [La guía del prototipo](LEE_ESTE_README.md) conserva el trabajo previo y sus resultados de laboratorio.
+
+| Área | Funcionalidad entregada | Dónde comprobarla |
+| --- | --- | --- |
+| D1-01 a D1-10 | Registro y correlación de sesiones, clasificación, severidad, impacto, prioridad, procedencia y evidencia de Sigma y del análisis LLM | En **Sesiones y eventos**, abrir la cronología y seguir los enlaces al expediente. En **Incidentes**, revisar las evidencias y registrar la decisión. |
+| D1-11 a D1-15 | Indicadores, búsqueda, filtros, evaluación versionada, API con permisos y pruebas | Panel y detalle de **Incidentes**, rutas en `backend/incident_routes.py` y pruebas en `tests/test_incidents.py`. |
+| D2-01 a D2-08 | Plan, ciclo de vida, recomendaciones y acciones de contención, erradicación y recuperación con responsables | Abrir el plan desde el expediente y revisar qué acción se propone, quién la atiende y cómo se verificará. |
+| D2-09 a D2-15 | Kanban, aprobaciones, historial, verificación, cierre, reapertura e informes PDF y Word | **Respuesta a incidentes**, historial del plan y pruebas en `tests/test_incident_response.py`. |
+
+Sigma se integró en el backend principal. Las migraciones 019 y 020 incorporan la persistencia de Sigma y las relaciones entre incidentes. Las alertas graves se consultan desde la campana y pueden generar correo. El informe de sesión recupera las salvaguardas y las medidas defensivas asociadas a los eventos, con prioridad, trazabilidad y criterios de validación cuando están disponibles. La vista previa tiene desplazamiento propio. La campana abre un panel flotante con desplazamiento propio, admite Escape y se cierra al cambiar de página.
+
+### Verificación reproducible
+
+Desde la raíz, en PowerShell y con PostgreSQL 18, pgvector y las dependencias del proyecto instaladas, ejecutar la suite de integración sobre una base temporal:
+
+```powershell
+.venv\Scripts\python.exe -m scripts.test_incidents_isolated
+```
+
+La suite reúne incidentes, respuesta, automatización y Sigma. En la verificación del 28 de noviembre pasaron las 48 pruebas, incluido el recorrido desde identificación hasta cierre y reapertura. En las pruebas manuales del chat se identificaron las sesiones Shell `51bfd4b2ab42` y LLM `6026b784d8e8`, con alertas visibles en la aplicación. Queda pendiente reproducir el recorrido en una instancia Proxy real y documentar un expediente real desde la evaluación hasta el cierre con evidencia de cumplimiento. Las capturas del correo acreditan recepción; la validación del contenido actualizado requiere un envío posterior al despliegue. El informe de integración enlazado arriba registra también los fallos previos de la suite general.

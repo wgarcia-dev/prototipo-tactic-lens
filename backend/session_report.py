@@ -175,21 +175,21 @@ def report_snapshot(conn, tables, honeypot_id, session_id, analysis_id=None, mod
     add("Limitaciones de la evidencia", detail.get("limitaciones") or [])
     safeguards = detail.get("recomendaciones") or []
     from .analysis_report import safeguard_cards
-    for card in safeguard_cards(safeguards):
+    from .safeguards import linked_tasks
+    safeguard_links = linked_tasks(conn, tables, saved.id_analisis) if "salvaguarda" in tables else {}
+    for card in safeguard_cards(safeguards, saved.resultado_estructurado or {}, safeguard_links):
         narrative.append(dict(title="Propuesta de salvaguarda · " + card["rows"][0][1],
-                              paragraphs=[], columns=["Campo", "Detalle"], rows=card["rows"]))
+                              paragraphs=[card["title"]], columns=["Campo", "Detalle"], rows=card["rows"]))
     index = next(i for i, item in enumerate(sections) if item["title"] == "Cronología de evidencia")
     sections[index:index] = narrative
     from .operational_report import analyst_sections
-    from .safeguards import linked_tasks
-    safeguard_links = linked_tasks(conn, tables, saved.id_analisis) if "salvaguarda" in tables else {}
     report = analyst_sections(report, saved.resultado_estructurado or {}, commands, safeguard_links)
     raw_events = conn.execute(select(event.c.id_evento, event.c.tipo_evento, event.c.fecha_hora, event.c.datos_originales)
         .where(event.c.id_sesion == session_id).order_by(event.c.fecha_hora, event.c.id_evento).limit(EVENT_LIMIT)).all()
     from .report_evidence import complete_assessment
     report = complete_assessment(report, raw_events, record, saved.resultado_estructurado or {}, total, modality=modality)
     report["sections"] = [item for item in report["sections"]
-                          if item["title"] != "Salvaguardas defensivas para un servidor Linux en producción"]
+                          if item["title"] != "Salvaguardas defensivas para un servidor Linux en producción" or item["rows"]]
     from .analysis_presentation import analytical_sections
     report["sections"][1:1] = analytical_sections(saved.resultado_estructurado or {})
     report = session_redactors(conn, event, [session_id])[session_id].payload(report)

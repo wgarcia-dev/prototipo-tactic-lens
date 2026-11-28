@@ -1,0 +1,16 @@
+[
+  {
+    "sha256": "157a0ffd18e05bfd90a4ec108e5458cbde01015e3407b3964732c9d4ceb71656",
+    "verified": true,
+    "source": "CISA MAR-10365227.r1.v1, ntstatus.exe",
+    "reference": "https://www.cisa.gov/sites/default/files/publications/MAR-10365227.r1.v1.WHITE.pdf",
+    "verified_at": "2026-11-28T00:00:00+00:00"
+  },
+  {
+    "sha256": "52072a8f99dacd5c293fccd051eab95516d8b880cd2bc5a7e0f4a30d008e22a7",
+    "verified": true,
+    "source": "CISA MAR-10365227.r2.v1, vftrace.dll",
+    "reference": "https://www.cisa.gov/sites/default/files/2023-06/mar-10365227.r2.v1.clear_.pdf",
+    "verified_at": "2026-11-28T00:00:00+00:00"
+  }
+]

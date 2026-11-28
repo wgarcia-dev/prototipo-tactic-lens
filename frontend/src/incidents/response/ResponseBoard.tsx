@@ -276,7 +276,7 @@ export function ResponseBoard({incident,actionId,refresh=0,onChanged}:{incident?
         setLoading(true);setDepths({});setFilter({...filter,mias:!filter.mias})
       }}>{filter.mias?'Todas las acciones':'Mis acciones'}</button>
       {config&&<span className="badge">{config.wip_activo?'Límite WIP '+config.limite_wip:'Sin límite WIP'}</span>}</div>
-    <form onSubmit={change} className="panel p-3 flex flex-wrap items-end gap-3">
+    <form onSubmit={change} className="response-filters panel grid">
       {!incident&&<label>Incidente<input className={input} name="incidente" placeholder="Identificador UUID"/></label>}
       <label>Responsable<select className={input} name="responsable" disabled={filter.mias}><option value="">Todos</option>
         {people.map(person=><option value={person.id_usuario} key={person.id_usuario}>{person.nombre_usuario}</option>)}</select></label>

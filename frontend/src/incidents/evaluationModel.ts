@@ -16,6 +16,8 @@ export type Evaluation={id_incidente:string;titulo:string;resumen:string;clasifi
   evaluado_en:string;registrado_en?:string;evidencia_sha256:string;evidencia_verificable:boolean;evidencias:Citation[];
   alcance:{sesiones:string[];recursos_confirmados:string[]};
   detalle:{motivo?:string;impacto_confirmado?:string|null;corroboracion?:string|null;origen:string;
+    sigma?:{severidad:string;confianza:string;puntuacion:number|null;impacto_observado:Record<string,string>;
+      impacto_potencial:string;evaluacion:{fundamento_severidad:string;fundamento_prioridad:string;fundamento_confianza:string}};
     analisis?:{id_analisis:string;id_sesion:string;modalidad_al_analizar:Mode;
       severidad:string|null;impacto_tecnico:Record<string,unknown>}[];
     retrospectiva?:{id_analisis:string;base_evidencia:string;snapshot_historico:string;

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
+import {readFile,mkdir} from 'node:fs/promises'
 import {extname,join,resolve} from 'node:path'
 import {createRequire} from 'node:module'
 
@@ -77,6 +77,10 @@ try {
         return req.respond({status:200,contentType,body:await readFile(file)})
       }
       let value={}
+      if(path==='/api/sigma/estado')value={habilitado:true,version:'fixture',error:null,alertas:0,trabajos:{},severidades:{}}
+      if(path==='/api/sigma/detecciones')value={items:[],hay_mas:false}
+      if(path.endsWith('/sigma-pendiente'))value={detecciones:0,eventos:[]}
+      if(path.endsWith('/relaciones'))value={items:[]}
       if(path==='/api/auth/me'||path==='/api/auth/csrf')value=auth
       if(path==='/api/incidentes')value={items:[{...evaluation,id_incidente:incident,modalidades:['cowrie_shell'],
         actualizado_en:evaluation.evaluado_en}],cursor:null}
@@ -154,9 +158,9 @@ try {
     .find(node=>node.innerText.trim()===value)?.click(),text)
   await first.goto(origin+'/incidentes')
   await wait(first,'table[aria-label=Incidentes]',evaluation.titulo)
-  await first.click('a[href="/incidentes/'+incident+'"]')
+  await first.locator('a[href="/incidentes/'+incident+'"]').click()
   await wait(first,'main','Abrir plan de respuesta')
-  await first.click('a[href="'+base+'"]')
+  await first.locator('a[href="'+base+'"]').click()
   await wait(first,'main','Crear plan')
   await click(first,'Crear plan')
   await first.waitForSelector('textarea[name=objetivo]')
@@ -203,13 +207,25 @@ try {
   assert.equal(await first.evaluate(()=>Array.from(document.querySelectorAll('button')).some(item=>item.innerText==='Aprobar selección')),false)
   await first.evaluate(()=>window.fixtureSocket.onmessage?.({data:JSON.stringify({tipo:'cambio',epoca:'fixture',revision:5,dominios:['avisos_incidentes']})}))
   await first.waitForSelector('button[aria-label="Notificaciones. 1 sin leer"]')
+  const headingTop=()=>first.$eval('main h1',node=>node.getBoundingClientRect().top)
+  const beforeInbox=await headingTop()
   await first.click('button[aria-label="Notificaciones. 1 sin leer"]')
   await wait(first,'[aria-label="Historial de notificaciones"]','Borrador generado por IA')
+  assert.equal(await headingTop(),beforeInbox,'Opening notifications moved the page heading')
   await click(first,'Marcar como leída')
   await first.waitForSelector('button[aria-label="Notificaciones. 0 sin leer"]')
   assert.equal(readNotices,1)
+  await first.keyboard.press('Escape')
+  await first.waitForSelector('#notification-history',{hidden:true})
   assert.ok(ownQueries>0)
   assert.deepEqual(errors,[])
+  await mkdir('.local/screenshots',{recursive:true})
+  await first.goto(origin+'/respuesta-incidentes')
+  await wait(first,'main','Tablero de respuesta')
+  await first.screenshot({path:'.local/screenshots/response-desktop.png',fullPage:true})
+  await first.setViewport({width:390,height:844})
+  await first.screenshot({path:'.local/screenshots/response-mobile.png',fullPage:true})
+  assert.equal(await first.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true,'Mobile horizontal overflow')
   console.log('Chromium: Kanban, sincronización entre clientes, Mis acciones, recuperación histórica, borrador y campana.')
 } finally {
   await browser.close()

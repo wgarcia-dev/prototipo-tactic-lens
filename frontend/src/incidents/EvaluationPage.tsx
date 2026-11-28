@@ -3,6 +3,8 @@ import {Link,useParams,useSearchParams} from 'react-router-dom'
 import {api,mutate} from '../auth/client'
 import {useAuth} from '../auth/context'
 import {useMonitorQuery} from '../monitoring/Realtime'
+import {SigmaPanel} from './SigmaPanel'
+import {IncidentRelations} from './IncidentRelations'
 import {dateTime,decisions,evidencePath,modes,priorities,responseEligible,severities,
   type Decision,type Evaluation,type Incident,type Page} from './evaluationModel'
 
@@ -86,7 +88,9 @@ export function IncidentListPage() {
   const {session}=useAuth()
   const [params,setParams]=useSearchParams()
   const [page,setPage]=useState<Page>({items:[],cursor:null}),[extra,setExtra]=useState<Page>()
-  const [summary,setSummary]=useState<{total:number;distribucion:{decision:Decision;total:number}[];retrospectiva_disponible?:boolean}>()
+  const [summary,setSummary]=useState<{total:number;distribucion:{decision:Decision;severidad?:string|null;total:number}[];retrospectiva_disponible?:boolean;
+    clasificaciones?:Record<string,number>;
+    prioridades?:Record<string,number>;modalidades?:Record<string,number>;evolucion_actualizaciones?:{fecha:string;total:number}[]}>()
   const [newCase,setNewCase]=useState(''),[error,setError]=useState(''),[loading,setLoading]=useState(true)
   const [busy,setBusy]=useState(false),[retry,reload]=useState(0)
   const key=params.toString()
@@ -123,9 +127,10 @@ export function IncidentListPage() {
     setLoading(true);setPage({items:[],cursor:null});setExtra(undefined);setParams(next)
   }
   const items=[...new Map([...page.items,...(extra?.items??[])].map(item=>[item.id_incidente,item])).values()]
-  return <div className="space-y-5">
+  return <div className="response-workspace space-y-5">
     <header className="border-b line pb-4"><h1 className="text-2xl font-bold">Incidentes</h1>
       <p className="muted">Evaluaciones vigentes en los sensores autorizados.</p></header>
+    <SigmaPanel/>
     {summary&&<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
       <div className="panel p-3"><p className="muted text-sm">Total</p><strong className="text-xl">{summary.total}</strong></div>
       {Object.entries(decisions).map(([value,label])=><div className="panel p-3" key={value}>
@@ -133,6 +138,15 @@ export function IncidentListPage() {
           .reduce((subtotal,row)=>subtotal+row.total,0)}</strong></div>)}
     </div>}
     {params.has('id_sesion')&&<p>Filtrado por sesión. <Link className="accent underline" to="/incidentes">Ver todos</Link></p>}
+    {summary?.prioridades&&<details className="panel p-4"><summary>Distribución y evolución de incidentes</summary>
+      <div className="grid gap-4 sm:grid-cols-3 mt-3 text-sm">
+        <div><h3 className="font-semibold">Clasificación vigente</h3>{Object.entries(summary.clasificaciones??{}).map(([key,total])=><p key={key}>{key.replaceAll('_',' ')}: {total}</p>)}</div>
+        <div><h3 className="font-semibold">Severidad evaluada</h3>{[...Object.keys(severities),''].map(key=><p key={key}>{key||'Por determinar'}: {summary.distribucion.filter(row=>(row.severidad??'')===key).reduce((sum,row)=>sum+row.total,0)}</p>)}</div>
+        <div><h3 className="font-semibold">Prioridad vigente</h3>{Object.entries(summary.prioridades).map(([key,total])=><p key={key}>{key.replaceAll('_',' ')}: {total}</p>)}</div>
+        <div><h3 className="font-semibold">Modalidades involucradas</h3>{Object.entries(summary.modalidades??{}).map(([key,total])=><p key={key}>{key.replace('cowrie_','')}: {total}</p>)}</div>
+        <div><h3 className="font-semibold">Última actualización por fecha</h3><p className="muted">Hasta 30 fechas; un incidente se cuenta en su última actualización.</p>
+          {summary.evolucion_actualizaciones?.map(row=><p key={row.fecha}>{row.fecha}: {row.total}</p>)}</div>
+      </div></details>}
     {session?.usuario.rol==='administrador'&&<details className="panel p-4" open={params.has('analisis')||undefined}>
       <summary className="font-semibold cursor-pointer">Registrar desde un análisis guardado</summary>
       <div className="mt-3"><Save label="Registrar incidente" onSave={async form=>{
@@ -146,6 +160,9 @@ export function IncidentListPage() {
     {session?.usuario.rol==='administrador'&&summary?.retrospectiva_disponible&&<HistoricalRecovery onSaved={()=>reload(n=>n+1)}/>}
     <form key={key} onSubmit={submit} className="panel p-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
       <label>Buscar<input className={input} name="q" maxLength={100} defaultValue={params.get('q')??''} placeholder="Título, ID o sesión"/></label>
+      <label>Clasificación<input className={input} name="clasificacion" maxLength={100} defaultValue={params.get('clasificacion')??''}/></label>
+      <label>Actualizado desde<input className={input} type="date" name="desde" defaultValue={params.get('desde')??''}/></label>
+      <label>Actualizado hasta<input className={input} type="date" name="hasta" defaultValue={params.get('hasta')??''}/></label>
       <label>Decisión<select className={input} name="decision" defaultValue={params.get('decision')??''}><option value="">Todas</option>{picker(decisions)}</select></label>
       <label>Severidad<select className={input} name="severidad" defaultValue={params.get('severidad')??''}><option value="">Todas</option>
         {severities.map(value=><option key={value}>{value}</option>)}</select></label>
@@ -177,7 +194,7 @@ function ReviewForm({incident,onSaved}:{incident:Incident;onSaved:()=>void}) {
   return <Save label="Confirmar revisión" onSave={async form=>{
     await mutate('/incidentes/'+incident.id_incidente+'/revisiones',{
       revision_esperada:draft.revision_actual,decision:form.get('decision'),severidad:form.get('severidad')||null,
-      prioridad:form.get('prioridad'),motivo:form.get('motivo'),resumen:form.get('resumen'),
+      prioridad:form.get('prioridad'),motivo:form.get('motivo'),resumen:form.get('resumen'),clasificacion:form.get('clasificacion'),
       corroboracion:form.get('corroboracion')||null,impacto_confirmado:form.get('impacto_confirmado')||null,
       recursos_confirmados:String(form.get('recursos')??'').split('\n').map(value=>value.trim()).filter(Boolean),
       eventos:form.getAll('eventos'),
@@ -190,6 +207,7 @@ function ReviewForm({incident,onSaved}:{incident:Incident;onSaved:()=>void}) {
         {severities.map(value=><option key={value}>{value}</option>)}</select></label>
       <label>Prioridad<select name="prioridad" className={input} defaultValue={draft.prioridad}>{picker(priorities)}</select></label>
     </div>
+    <label className="block">Clasificación<input className={input} name="clasificacion" required minLength={3} maxLength={200} defaultValue={draft.clasificacion}/></label>
     {(['resumen','motivo','impacto_confirmado','corroboracion','recursos'] as const).map(key=><label key={key} className="block">
       {{resumen:'Resumen de evaluación',motivo:'Justificación de la decisión',impacto_confirmado:'Impacto corroborado',
         corroboracion:'Referencia independiente',recursos:'Recursos confirmados, uno por línea'}[key]}
@@ -230,7 +248,7 @@ function IncidentDetail({id}:{id:string}) {
   if(!current)return error?<p role="alert">{error} <button className="btn-secondary" onClick={()=>reload(n=>n+1)}>Reintentar</button></p>:
     <p role="status">Cargando incidente…</p>
   const view=number===undefined?current:historical
-  return <div className="space-y-5">
+  return <div className="response-workspace space-y-5">
     <header className="border-b line pb-4 space-y-2"><Link className="accent underline" to="/incidentes">Lista de incidentes</Link>
       <h1 className="text-2xl font-bold">{current.titulo}</h1>
       <p className="muted">{decisions[current.decision]} · {current.severidad??'Por determinar'} · {priorities[current.prioridad]}</p>
@@ -239,6 +257,8 @@ function IncidentDetail({id}:{id:string}) {
         <Link className="btn-secondary inline-flex" to={path+'/respuesta'}>Consultar borradores de respuesta</Link>}
     </header>
     {error&&<p role="alert">{error}</p>}{historyError&&<p role="alert">{historyError}</p>}
+    <SigmaPanel key={id} incident={id} revision={current.revision_actual} onIncorporated={()=>reload(n=>n+1)}/>
+    <IncidentRelations incident={id}/>
     <section className="panel p-4 space-y-3">
       <div className="flex flex-wrap justify-between gap-3"><h2 className="font-semibold">Evaluación y revisiones</h2>
         <label>Versión<select className={input} value={number??''} onChange={event=>{
@@ -251,6 +271,16 @@ function IncidentDetail({id}:{id:string}) {
         <p>{view.resumen}</p><p className="muted">{dateTime(view.evaluado_en)} · {view.clasificacion.replaceAll('_',' ')}</p>
         <p className="text-sm">{decisions[view.decision]} · {view.severidad??'Por determinar'} · {priorities[view.prioridad]}</p>
         {view.detalle.motivo&&<p>{view.detalle.motivo}</p>}
+        {view.detalle.sigma&&<div className="border-t line pt-3 space-y-1 text-sm">
+          <h3 className="font-semibold">Evaluación preliminar Sigma</h3>
+          <p>Gravedad: {view.detalle.sigma.severidad} · Confianza: {view.detalle.sigma.confianza}
+            {' · Riesgo: '}{view.detalle.sigma.puntuacion===null?'sin puntuación validada':view.detalle.sigma.puntuacion+'/100'}</p>
+          <p>{view.detalle.sigma.evaluacion.fundamento_severidad}</p>
+          <p>{view.detalle.sigma.evaluacion.fundamento_prioridad}</p>
+          <p>{view.detalle.sigma.evaluacion.fundamento_confianza}</p>
+          {Object.entries(view.detalle.sigma.impacto_observado).map(([mode,value])=><p key={mode}>{mode}: {value.replaceAll('_',' ')}</p>)}
+          <p>{view.detalle.sigma.impacto_potencial}</p>
+        </div>}
         {!!view.detalle.retrospectiva?.length&&<div className="text-sm space-y-1">
           {view.registrado_en&&<p>Registro del incidente · {dateTime(view.registrado_en)}</p>}
           {view.detalle.retrospectiva.map(entry=><div key={entry.id_analisis} className="border-t line pt-1">

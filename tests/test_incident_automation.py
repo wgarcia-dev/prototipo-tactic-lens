@@ -48,6 +48,17 @@ def answer(result):
 
 
 class AutomationUnitTests(TestCase):
+    def test_sigma_techniques_require_accepted_event_citations(self):
+        document=proposal()
+        document['plan']['acciones'][0]['mitre']=['T1059']
+        plan=DraftResult.model_validate(document).plan
+        context={'evidencia':[{'evento':EID}],'mitre':[],'antecedentes':[],
+                 'sigma':{'detecciones':[{'event_ids':[EID],'mitre':['attack.t1059']}]}}
+        verify_plan(plan,context)
+        context['sigma']['detecciones'][0]['event_ids']=['123']
+        with self.assertRaises(ValueError):
+            verify_plan(plan,context)
+
     def test_unverified_cites_dependencies_and_legacy_references_fail(self):
         context = {"evidencia": [{"evento": EID}], "mitre": [], "antecedentes": []}
         verify_plan(DraftResult.model_validate(proposal()).plan, context)

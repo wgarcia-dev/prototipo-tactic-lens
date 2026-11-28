@@ -163,6 +163,7 @@ def safe_payload(conn, tables, view, payload):
 
 
 def evidence_context(conn, tables, view):
+    from .detection.context import context_for
     evidence = sorted(view["evidencias"], key=lambda row: (row["grado"] == "observacion", int(row["id_evento"])))[:40]
     ids = [int(row["id_evento"]) for row in evidence]
     events, observations, ioc, types, action, edges, reference, analyses, origins = (tables[name] for name in (
@@ -216,8 +217,9 @@ def evidence_context(conn, tables, view):
             "tipo": telemetry.get(int(r["id_evento"]))} for r in evidence],
         "comportamientos": [(str(e), label[:100]) for e, label in behavior],
         "observables": [(str(e), kind, str(value)[:140]) for e, kind, value in observed],
-        "mitre": [(str(e), code, state) for e, code, state in mitre], "rag": rag[:8], "antecedentes": historical})
-    for key in ("observables", "comportamientos", "antecedentes", "rag", "impacto", "mitre"):
+        "mitre": [(str(e), code, state) for e, code, state in mitre], "rag": rag[:8], "antecedentes": historical,
+        "sigma":context_for(conn,tables,view,event_ids=ids,limit=8)})
+    for key in ("observables", "comportamientos", "antecedentes", "rag", "impacto", "mitre", "sigma"):
         if len(json.dumps(context, ensure_ascii=False).encode()) <= MAX_INPUT_BYTES:
             break
         context[key] = []
@@ -227,6 +229,12 @@ def evidence_context(conn, tables, view):
 def verify_plan(plan, context):
     admitted = {item["evento"] for item in context["evidencia"]}
     mitre = {(event, technique) for event, technique, _ in context["mitre"]}
+    sigma = context.get("sigma") or {}
+    for finding in sigma.get("detecciones", []):
+        for tag in finding.get("mitre") or []:
+            code = tag.removeprefix("attack.").upper()
+            if code.startswith("T") and code[1:2].isdigit():
+                mitre.update((str(event), code) for event in finding["event_ids"] if str(event) in admitted)
     antecedents = {item["id"]: set(item["eventos"]) for item in context["antecedentes"]}
     if not set(plan.eventos) <= admitted or any(
         any(not any((event, code) in mitre for event in item.eventos) for code in item.mitre) or

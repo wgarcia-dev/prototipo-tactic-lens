@@ -39,11 +39,20 @@ RESPONSE_AUTOMATION_GRANTS = {
 }
 
 
+SIGMA_GRANTS = {
+    **dict.fromkeys(("sigma_version", "sigma_deteccion", "sigma_evidencia", "sigma_alerta", "sigma_incidente"),
+                    ("SELECT", "INSERT")),
+    "sigma_trabajo": ("SELECT", "INSERT", "UPDATE"),
+}
+
+
 def runtime_grants(existing):
     existing = set(existing)
     grants = dict(RUNTIME_GRANTS)
+    if 'incidente_relacion' in existing:
+        grants['incidente_relacion']=('SELECT','INSERT','UPDATE')
     for group, label in ((INCIDENT_GRANTS, "evaluación"), (RESPONSE_GRANTS, "respuesta"),
-                         (RESPONSE_AUTOMATION_GRANTS, "automatización de respuesta")):
+                         (RESPONSE_AUTOMATION_GRANTS, "automatización de respuesta"), (SIGMA_GRANTS, "Sigma")):
         present = existing & group.keys()
         if present and present != group.keys():
             raise RuntimeError(f"El esquema de {label} de incidentes está incompleto")
@@ -51,6 +60,8 @@ def runtime_grants(existing):
             grants.update(group)
     if existing & RESPONSE_GRANTS.keys() and not INCIDENT_GRANTS.keys() <= existing:
         raise RuntimeError("La respuesta requiere la evaluación de incidentes")
+    if existing & SIGMA_GRANTS.keys() and not INCIDENT_GRANTS.keys() <= existing:
+        raise RuntimeError("Sigma requiere la evaluación de incidentes")
     if existing & RESPONSE_AUTOMATION_GRANTS.keys() and not RESPONSE_GRANTS.keys() <= existing:
         raise RuntimeError("La automatización requiere el esquema de respuesta")
     return grants

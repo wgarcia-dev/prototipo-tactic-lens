@@ -68,7 +68,7 @@ export function SessionReport({id,analysisId}: {id: string;analysisId:string}) {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h2 className="font-semibold flex items-center gap-2"><FileText size={17} aria-hidden/> Informe de sesión</h2>
-        <p className="muted text-xs mt-1">Cronología de Cowrie, observables y mapeos con evidencia.</p>
+        <p className="muted text-xs mt-1">Evidencia de la sesión, evaluación técnica y propuestas de mitigación.</p>
       </div>
       <button className="btn-secondary" aria-expanded={open} onClick={() => {
         if (!open) refresh()
@@ -90,7 +90,7 @@ export function SessionReport({id,analysisId}: {id: string;analysisId:string}) {
             </button>)}
           <button className="btn-secondary" onClick={refresh}>Actualizar vista</button>
         </div>
-        <article className="rounded-md bg-[#f8fafc] text-[#172a40] p-4 sm:p-8 break-words">
+        <article tabIndex={0} aria-label="Vista previa del informe de sesión" className="max-h-[48dvh] overflow-auto overscroll-contain rounded-md bg-[#f8fafc] text-[#172a40] p-4 sm:p-8 break-words">
           <h3 className="text-2xl font-semibold">{report.title}</h3>
           <p className="text-sm text-[#485c70] mt-1">{report.status}</p>
           <dl className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 border-y border-slate-300 py-4 my-5 text-sm">

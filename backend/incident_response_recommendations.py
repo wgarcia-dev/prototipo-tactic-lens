@@ -53,6 +53,7 @@ def configuration():
 
 
 def inputs(ctx):
+    from .detection.context import context_for
     assessment = ctx.evaluation
     selected = sorted(assessment.evidencias, key=lambda item: int(item.id_evento))[:40]
     citations = ctx.citations([item.id_evento for item in selected])
@@ -61,6 +62,8 @@ def inputs(ctx):
                                      .where(events.c.id_evento.in_([int(c.id_evento) for c in citations]))).all())
     return ctx.safe({"decision": assessment.decision, "severidad": assessment.severidad,
                      "resumen": assessment.resumen[:3000], "alcance_confirmado": assessment.alcance.recursos_confirmados[:15],
+                     "sigma":context_for(ctx.conn,ctx.tables,assessment.model_dump(mode='json'),
+                                         event_ids=[c.id_evento for c in citations],limit=8),
                      "plan": {name: ctx.plan[name] for name in ("alcance", "objetivo", "fases_no_aplicables")},
                      "evidencia": [{"evento": item.id_evento, "grado": item.grado,
                                     "tipo": telemetry[int(item.id_evento)]} for item in citations]})

@@ -1,9 +1,54 @@
 # Continuidad de TacticLens: prototipo Sigma y pruebas controladas
 
-**Estado al cierre de este chat: 27 de noviembre de 2026, Ecuador.**
+**Actualización: 28 de noviembre de 2026, Ecuador.**
 
-Esta guía permite continuar el trabajo sin leer la conversación. **Sigma todavía no
-está integrado en el flujo principal ni en la sección de análisis de TacticLens.**
+Ya hay una integración Sigma en el backend PostgreSQL y en las pantallas de
+incidentes, sesiones y análisis. Reutiliza los módulos de incidentes y respuesta
+añadidos por los cambios recientes. **Sigma quedó habilitado en el backend local
+con `SIGMA_ENABLED=true` y reinicio. No se ha ejecutado una nueva campaña SSH real.**
+
+La guía vigente para instalar, activar, reprocesar, probar y continuar está en
+[docs/SIGMA_FLUJO_PRINCIPAL.md](docs/SIGMA_FLUJO_PRINCIPAL.md). Describe las tablas,
+contratos, archivos, resultados comprobados y limitaciones. Las migraciones 019 y
+020 se aplicaron en la base local sin eliminar datos. Las revisiones humanas y D2 se conservan.
+
+### Implementación posterior a la auditoría
+
+- La revisión canónica vive en **Incidentes**. La evaluación antigua del análisis
+  muestra su historial y enlaza al expediente; ya no permite decisiones paralelas.
+- La clasificación se deriva del comportamiento Sigma y puede corregirse mediante
+  revisión administrativa. El panel incluye distribución por clasificación y severidad.
+- «Incorporar y reevaluar» añade nuevas evidencias Sigma explícitamente: conserva
+  revisiones previas, exige una nueva decisión y deja el plan D2 desactualizado.
+- Las relaciones entre dos expedientes existentes se proponen y revisan con motivo,
+  versión y auditoría; no se mezclan automáticamente sus planes.
+- El contexto Sigma aceptado acompaña a las recomendaciones y al informe PDF/DOCX.
+  Solo se usan detecciones admitidas por la revisión correspondiente.
+- Se corrigieron campos sin estilos, filtros, tipografía, columnas y menú móvil.
+
+Pruebas verificadas: **47 de integración D1/D2/Sigma**, **91 del prototipo**, **37 del
+frontend**, compilación y recorrido Chromium en escritorio/móvil. La integración usa
+PostgreSQL desechable; los proveedores LLM y la recuperación RAG de la fixture se
+simulan, sin llamadas pagadas. Esto no sustituye una campaña real etiquetada.
+
+Para reproducir la integración:
+
+```powershell
+.venv/Scripts/python.exe -m pip install -r requirements-test.txt
+.venv/Scripts/python.exe -m scripts.test_incidents_isolated
+```
+
+Requiere PostgreSQL 18 con pgvector y puerto local 56591 libre. `PG_BIN` permite
+indicar su carpeta de binarios. El script crea una base nueva, aplica el esquema y
+las migraciones, ejecuta las pruebas y detiene su servidor; deja registros en
+`.local/incidents-test-*/tests.log`. Nunca reutiliza una base que ya esté escuchando.
+El ejecutor de escenarios sigue en `tacticlens-sigma-lab/run_exercises.py`.
+Los apartados siguientes son el registro histórico, no pendientes de integración.
+
+## Registro histórico del prototipo (27 de noviembre)
+
+En la etapa inicial aquí documentada, Sigma todavía no estaba integrado en el
+flujo principal ni en la sección de análisis de TacticLens.
 Se construyó una prueba de concepto independiente, se validó con la muestra real
 disponible y se preparó un ejecutor de escenarios para ampliar la evaluación.
 

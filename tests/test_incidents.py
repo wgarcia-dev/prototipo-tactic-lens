@@ -40,6 +40,20 @@ class AttributionTests(TestCase):
 
 @skipUnless(ISOLATED, "requires the incident integration database on port 56591")
 class IncidentsTests(AuthFixture):
+    def test_legacy_review_redirects_without_mutating_the_analysis(self):
+        self.enroll(7937,admin=True)
+        sid,eid=self.telemetry('cowrie_shell')
+        aid=self.saved_analysis(sid)
+        analyses=app.state.tables['analisis_llm']
+        before=self.connection.scalar(select(analyses.c.resultado_estructurado).where(analyses.c.id_analisis==aid))
+        body={'revision_esperada':0,'decision':'actividad_sospechosa','severidad':'por_determinar',
+            'justificacion':REASON,'criterio_incidente':REASON,'impacto':REASON,'alcance':REASON,
+            'responsable':'Administrador','medidas':REASON,'eventos':[str(eid)],'estado':'en_investigacion'}
+        reply=self.client.post(f'/api/analisis/{aid}/evaluacion-incidente',json=body)
+        self.assertEqual(reply.status_code,409,reply.text)
+        self.assertIn('/incidentes?',reply.json()['detail']['destino'])
+        self.assertEqual(before,self.connection.scalar(select(analyses.c.resultado_estructurado).where(analyses.c.id_analisis==aid)))
+
     def setUp(self):
         super().setUp()
         self.registry = {name: uuid4() for name in SOURCES}
@@ -265,10 +279,29 @@ class IncidentsTests(AuthFixture):
         if "incidente_respuesta" not in app.state.tables:
             self.skipTest("requires migration 017")
         admin,*_=self.enroll(7934,admin=True)
+        # This integration fixture exercises persistence and response, not model
+        # downloads or official-catalog retrieval (covered by the RAG suite).
+        catalogs=app.state.tables['catalogo_mitre']
+        self.connection.execute(catalogs.update().values(activo=False))
+        catalog_id=self.connection.scalar(catalogs.insert().values(dominio='enterprise-attack',version='fixture-incidentes',
+            fuente='synthetic-test-only',sha256='a'*64,activo=True).returning(catalogs.c.id_catalogo))
+        for name in ('tecnica_mitre','tactica_mitre','tecnica_tactica'):
+            self.connection.execute(app.state.tables[name].update().values(id_catalogo=catalog_id))
+        self.connection.execute(app.state.tables['tecnica_mitre'].update().values(objeto_sha256='a'*64))
+        settings=patch.dict(os.environ,{'LLM_PROVIDER':'deepseek','LLM_MODEL':'deepseek-fixture',
+            'LLM_BASE_URL':'https://fixture.invalid/v1','LLM_API_KEY':'fixture-only'})
+        settings.start();self.addCleanup(settings.stop)
         sid, event_ids = rag_fixtures.RagIntegrationTests.session_with(self, ["whoami"], "cowrie_shell")
         candidate=rag_fixtures.proposal(code="T1033",tactic="TA0007",eventos=event_ids).model_dump()
         candidate["justificacion"]="El comando solicita conocer el usuario del entorno observado."
-        with rag_fixtures.RagIntegrationTests.llm(self,event_ids,[candidate]) as provider:
+        def retrieval(events,modality='desconocido',sample=None):
+            context=rag_fixtures.local_context(events,code='T1033',name='System Owner/User Discovery',tactic='TA0007')
+            context['catalogo']={'id_catalogo':str(catalog_id),'version':'fixture-incidentes','sha256':'a'*64}
+            context['modalidad']=modality
+            return context
+        with patch('backend.routes.ready_embeddings',return_value='fixture-model'), \
+             patch('backend.routes.rag_context',side_effect=retrieval), \
+             rag_fixtures.RagIntegrationTests.llm(self,event_ids,[candidate]) as provider:
             first=self.client.post(f"/api/sesiones/{sid}/analizar")
             self.assertEqual(first.status_code,200,first.text)
             replay=self.client.post(f"/api/sesiones/{sid}/analizar")

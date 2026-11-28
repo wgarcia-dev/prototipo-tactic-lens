@@ -321,6 +321,9 @@ def register_candidate(conn, tables, sensors, modes, source, assessment, origina
             "impacto_confirmado": None, "evidencias_disponibles": len(originals), "evidencias_incluidas": len(evidence)},
     }
     historical = list(prior["detalle"].get("retrospectiva", [])) if prior else []
+    if prior and prior["detalle"].get("sigma"):
+        fields["detalle"]["sigma"] = prior["detalle"]["sigma"]
+        fields["detalle"]["sigma_detecciones"] = prior["detalle"].get("sigma_detecciones", [])
     if retrospective:
         historical.append(retrospective)
         fields["detalle"]["origen"] = "recuperacion_historica"

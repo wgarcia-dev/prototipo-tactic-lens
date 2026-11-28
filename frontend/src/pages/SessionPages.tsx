@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from 'react'
+import {SigmaPanel} from '../incidents/SigmaPanel'
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom'
 import {ArrowLeft, CheckCircle2, Search, Workflow, X} from 'lucide-react'
 import {api} from '../auth/client'
@@ -180,6 +181,7 @@ function SessionDetail(){
       <p className="font-semibold">Análisis en curso</p>
       <p className="muted mt-1">TacticLens está procesando los eventos de esta sesión. El resultado y su informe estarán disponibles al finalizar. Puede esperar aquí o volver al historial para consultar el estado.</p>
     </div>}
+    {id&&<SigmaPanel key={'sigma-'+id} sessionId={id}/>}
     {!analysisInProgress&&session&&session.id_sesion===id&&analysis?.id_sesion===id&&analysis?.estado==='completado'&&analysis.id_analisis===reportAnalysisId&&
       <SessionReport key={analysis.id_analisis+':'+session.eventos} id={session.id_sesion} analysisId={analysis.id_analisis}/>}
     <div className="grid gap-5 min-w-0">
@@ -272,6 +274,7 @@ export function AnalysisPage(){
         <Pager page={page} pageSize={10} count={sessions.length} hasNext={hasNext} onChange={next=>{setSelection(null);setPage(next)}} label="sesiones para análisis"/>
       </section>
       <section className="space-y-5 min-w-0">
+        {id&&<SigmaPanel key={'sigma-'+id} sessionId={id}/>}
         <div className="panel p-5">
           <div className="flex flex-wrap justify-between gap-3">
             <h2 className="font-semibold">Resultado del análisis</h2>

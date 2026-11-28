@@ -35,6 +35,9 @@ class EmailPresentation:
 
 def presentation(subject):
     normalized = subject.casefold().strip()
+    if normalized.startswith("tacticlens · alerta sigma"):
+        return EmailPresentation("DETECCIÓN SIGMA", subject,
+            "Revise la regla y los eventos observados en Cowrie.", tone="warning", button="Ver evidencia de la sesión")
     if normalized.startswith("nueva solicitud de registro"):
         return EmailPresentation("REVISIÓN ADMINISTRATIVA", "Hay un registro pendiente",
             "Una cuenta verificada espera revisión en TacticLens.", button="Revisar en TacticLens")

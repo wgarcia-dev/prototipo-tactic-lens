@@ -21,6 +21,7 @@ def limited(conn, query, order):
 
 
 def assemble(ctx):
+    from .detection.context import context_for
     ctx.has_plan()
     plan = ctx.plan
     draft = plan.get("detalle_plan", {})
@@ -77,6 +78,11 @@ def assemble(ctx):
         section("Cobertura del informe", ["El historial se presenta del más reciente al más antiguo."],
                 ("Sección", "Disponible", "Incluido", "Omitido"), coverage),
     ]
+    sigma=context_for(ctx.conn,ctx.tables,evaluation.model_dump(mode='json'))
+    if sigma['detecciones']:
+        included.insert(1,section('Detecciones Sigma de la evaluación',[sigma['limitacion']],
+            ('Regla','Gravedad y tipo','Eventos','MITRE'),[(d['title'],f"{d['severity']} · {d['kind']}",
+            ', '.join(d['event_ids']),', '.join(d['mitre'])) for d in sigma['detecciones']]))
     return ctx.safe({"id_incidente": str(ctx.id_incidente), "revision_respuesta": plan.revision_respuesta,
         "revision_plan": plan.revision_plan, "revision_evaluacion_actual": ctx.revision,
         "title": "Respuesta a incidente · " + evaluation.titulo, "reference": str(ctx.id_incidente),

@@ -142,6 +142,32 @@ def message_for(conn, request, row, recovery_id=None):
         event = conn.execute(select(a, u.c.nombre_usuario).outerjoin(u,a.c.id_usuario==u.c.id_usuario).where(a.c.id_auditoria==row.id_auditoria)).mappings().first()
         if not event:
             return None
+        if event.tipo == "sigma_alerta_correo":
+            account = identity(conn, request, event.id_usuario)
+            if not approved(account) or account.rol != "administrador" or account.correo != row.destinatario:
+                return None
+            alerts = table(request, "sigma_alerta")
+            detections = table(request, "sigma_deteccion")
+            finding = conn.execute(select(detections.c.resultado, detections.c.fecha_hora)
+                .join(alerts, alerts.c.id_deteccion == detections.c.id_deteccion)
+                .where(alerts.c.id_alerta == event.metadatos["referencia_hash"])).one_or_none()
+            if finding is None:
+                return None
+            data = finding.resultado
+            severity = data["severity"]
+            link = request.app.state.auth_settings.public_url + "/sesiones/" + str(UUID(event.metadatos["session_id"]))
+            details = [
+                "Regla activada: " + data["title"],
+                "Gravedad: " + severity,
+                "Modalidad Cowrie: " + ", ".join(data["modalities"]).upper(),
+                "Fecha del evento: " + event_time(finding.fecha_hora, config),
+                "Tipo: " + ("correlación de eventos" if data["kind"] == "correlation" else "detección individual"),
+                "Eventos de evidencia: " + ", ".join(map(str, data["event_ids"][:20])),
+            ]
+            if data.get("mitre"):
+                details.append("Etiquetas de la regla MITRE ATT&CK: " + ", ".join(data["mitre"]))
+            details.extend(["Contraste la coincidencia con la cronología de la sesión.", link + "#sigma"])
+            return account.id_usuario, f"TacticLens · Alerta Sigma {severity} · {data['title']}", "\n".join(details), None
         if event.tipo == "incidente_aviso_correo":
             from ..api import sensor_ids
             from ..incident_notices import visible_notices

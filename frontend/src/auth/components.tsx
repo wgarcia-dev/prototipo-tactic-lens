@@ -6,7 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { Activity, ShieldCheck } from "lucide-react";
-import {SupportContact} from "./SupportContact";
+import {SupportContact} from "./support/SupportContact";
 import "./auth.css";
 
 export function Field({

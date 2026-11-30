@@ -1,9 +1,9 @@
 import {useState} from 'react'
 import {Link, useSearchParams} from 'react-router-dom'
-import {IOC_FILTERS, IocFilters, IocOverview, IocProfile, IocReviewStateBadge, IocSessions, withFilters, type ObservableRow} from '../analysis/IocDashboard'
-import {modalities} from '../analysis/MitreDashboard'
-import {actionEvidencePath, behaviorLabels, eventEvidencePath, evidenceLabels, scopeLabels, sessionEvidencePath, type RelationState} from '../analysis/iocEvidence'
-import {EvidenceEvents, ObservedRelation, RelationBadge, RelationLimits, TechniqueRelation, type ActionLink, type ObservedCorrelation} from '../analysis/IocCorrelations'
+import {IOC_FILTERS, IocFilters, IocOverview, IocProfile, IocReviewStateBadge, IocSessions, withFilters, type ObservableRow} from '../analysis/ioc/IocDashboard'
+import {modalities} from '../analysis/mitre/MitreDashboard'
+import {actionEvidencePath, behaviorLabels, eventEvidencePath, evidenceLabels, scopeLabels, sessionEvidencePath, type RelationState} from '../analysis/ioc/iocEvidence'
+import {EvidenceEvents, ObservedRelation, RelationBadge, RelationLimits, TechniqueRelation, type ActionLink, type ObservedCorrelation} from '../analysis/ioc/IocCorrelations'
 import {Header,ErrorBox,usePagedData,Pager,date} from './shared'
 import {ReviewControls,type ReviewState} from './ReviewControls'
 

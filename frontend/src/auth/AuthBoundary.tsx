@@ -3,10 +3,10 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Mail, Smartphone, KeyRound, CheckCircle2 } from "lucide-react";
 import { mutate } from "./client";
 import { useAuth } from "./context";
-import { RegistrationPage } from "./RegistrationPage";
-import { InitialPasswordPage } from "./InitialPasswordPage";
-import { PasswordCreationFields } from "./PasswordCreationFields";
-import {SupportPage} from "./SupportPage";
+import { RegistrationPage } from "./onboarding/RegistrationPage";
+import { InitialPasswordPage } from "./onboarding/InitialPasswordPage";
+import { PasswordCreationFields } from "./onboarding/PasswordCreationFields";
+import {SupportPage} from "./support/SupportPage";
 import {
   AuthFrame,
   Field,

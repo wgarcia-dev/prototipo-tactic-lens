@@ -3,6 +3,7 @@
 No SQLite query is translated or executed. Correlations consume pySigma's resolved
 rule objects. Unsupported constructs fail compilation before processing events.
 """
+
 import hashlib
 import json
 import re
@@ -66,8 +67,13 @@ class PostgresBackend(TextQueryBackend):
 
 
 def metadata(rule):
-    return {"id": str(rule.id), "title": rule.title, "level": rule.level.name.lower(),
-            "tags": [str(t) for t in rule.tags], "name": rule.name}
+    return {
+        "id": str(rule.id),
+        "title": rule.title,
+        "level": rule.level.name.lower(),
+        "tags": [str(t) for t in rule.tags],
+        "name": rule.name,
+    }
 
 
 def correlation_sql(rule, predicates):
@@ -88,9 +94,11 @@ def correlation_sql(rule, predicates):
     for i, name in enumerate(names):
         if name not in predicates:
             raise ValueError("Chained correlations not supported by this adapter")
-        sources.append(f"SELECT id_evento, extract(epoch FROM timestamp::timestamptz) AS ts, {projection}, {i} AS slot FROM logs WHERE ({predicates[name]}) AND {not_null}")
+        sources.append(
+            f"SELECT id_evento, extract(epoch FROM timestamp::timestamptz) AS ts, {projection}, {i} AS slot FROM logs WHERE ({predicates[name]}) AND {not_null}"
+        )
     matches = " UNION ALL ".join(sources)
-    common = f"matches AS ({matches}), anchors AS (SELECT DISTINCT ts, {', '.join(chr(34)+g+chr(34) for g in groups)} FROM matches)"
+    common = f"matches AS ({matches}), anchors AS (SELECT DISTINCT ts, {', '.join(chr(34) + g + chr(34) for g in groups)} FROM matches)"
     window = f"{join} AND m.ts BETWEEN a.ts-{span} AND a.ts"
     kind = str(rule.type)
     if kind == "event_count":
@@ -102,7 +110,9 @@ def correlation_sql(rule, predicates):
         second = f"SELECT min(m.ts) FROM matches m WHERE {window} AND m.slot=1 AND m.ts>({first})"
         selection = f"SELECT a.ts AS ending, a.ts-{span} AS beginning, array_agg(DISTINCT '0:' || m.id_evento) AS ids, 2 AS metric FROM anchors a JOIN matches m ON {window} WHERE (m.slot=0 AND m.ts=({first})) OR (m.slot=1 AND m.ts=({second})) GROUP BY a.ts, {group} HAVING count(DISTINCT m.slot)=2"
     else:
-        raise ValueError("Only event_count and two-stage temporal_ordered correlations are validated")
+        raise ValueError(
+            "Only event_count and two-stage temporal_ordered correlations are validated"
+        )
     return f"SELECT array_to_json(ids)::text AS event_ids, beginning AS window_start, ending AS window_end, '{kind}' AS metric_name, metric AS metric_value FROM (WITH {common} {selection}) result"
 
 
@@ -119,18 +129,43 @@ def compile_rules(directory=RULES):
     collection = load_collection(directory)
     backend = PostgresBackend()
     predicates, sources, compiled = {}, [], []
-    allowed = {"eventid", "input", "username", "protocol", "verified_malware", "src_ip", "id_honeypot", "instance_type", "id_sesion", "timestamp", "id_evento"}
+    allowed = {
+        "eventid",
+        "input",
+        "username",
+        "protocol",
+        "verified_malware",
+        "src_ip",
+        "id_honeypot",
+        "instance_type",
+        "id_sesion",
+        "timestamp",
+        "id_evento",
+    }
     for rule in collection.rules:
         source = rule.to_dict()
-        digest = hashlib.sha256(json.dumps(source, sort_keys=True, default=str).encode()).hexdigest()
+        digest = hashlib.sha256(
+            json.dumps(source, sort_keys=True, default=str).encode()
+        ).hexdigest()
         sources.append({**metadata(rule), "sha256": digest, "source": source})
         if isinstance(rule, SigmaRule):
             for item in rule.detection.detections.values():
                 # Modifier compatibility is checked on pySigma's structured objects.
                 for detection in item.detection_items:
-                    if not hasattr(detection, 'field') or detection.field not in allowed:
+                    if not hasattr(detection, "field") or detection.field not in allowed:
                         raise ValueError("Unsupported field or nested selector in PostgreSQL rule")
-                    if any(m.__name__ not in {"SigmaContainsModifier", "SigmaStartswithModifier", "SigmaEndswithModifier", "SigmaRegularExpressionModifier", "SigmaAllModifier", "SigmaExistsModifier"} for m in detection.modifiers):
+                    if any(
+                        m.__name__
+                        not in {
+                            "SigmaContainsModifier",
+                            "SigmaStartswithModifier",
+                            "SigmaEndswithModifier",
+                            "SigmaRegularExpressionModifier",
+                            "SigmaAllModifier",
+                            "SigmaExistsModifier",
+                        }
+                        for m in detection.modifiers
+                    ):
                         raise ValueError("Unsupported modifier")
             output = rule._output
             rule._output = True
@@ -143,10 +178,33 @@ def compile_rules(directory=RULES):
         if not rule._output:
             continue
         is_correlation = isinstance(rule, SigmaCorrelationRule)
-        sql = correlation_sql(rule, predicates) if is_correlation else "SELECT * FROM logs WHERE " + predicates[rule.name or str(rule.id)]
-        compiled.append({**metadata(rule), "result_type": "correlation" if is_correlation else "event", "rule": [sql], "required_fields": sorted(allowed)})
-    version = hashlib.sha256((ADAPTER_VERSION + json.dumps([(s["id"], s["sha256"]) for s in sources], sort_keys=True)).encode()).hexdigest()
-    return CompiledRules(version, compiled, sources, max((r.timespan.seconds for r in collection.rules if isinstance(r, SigmaCorrelationRule)), default=0))
+        sql = (
+            correlation_sql(rule, predicates)
+            if is_correlation
+            else "SELECT * FROM logs WHERE " + predicates[rule.name or str(rule.id)]
+        )
+        compiled.append(
+            {
+                **metadata(rule),
+                "result_type": "correlation" if is_correlation else "event",
+                "rule": [sql],
+                "required_fields": sorted(allowed),
+            }
+        )
+    version = hashlib.sha256(
+        (
+            ADAPTER_VERSION + json.dumps([(s["id"], s["sha256"]) for s in sources], sort_keys=True)
+        ).encode()
+    ).hexdigest()
+    return CompiledRules(
+        version,
+        compiled,
+        sources,
+        max(
+            (r.timespan.seconds for r in collection.rules if isinstance(r, SigmaCorrelationRule)),
+            default=0,
+        ),
+    )
 
 
 class PostgresStore:
@@ -157,7 +215,10 @@ class PostgresStore:
         self.cte = f"WITH logs AS (SELECT {columns} FROM jsonb_array_elements(CAST(:sigma_batch AS jsonb))) "
 
     def query(self, sql):
-        return [dict(r) for r in self.conn.execute(text(self.cte + sql), {"sigma_batch": self.batch}).mappings()]
+        return [
+            dict(r)
+            for r in self.conn.execute(text(self.cte + sql), {"sigma_batch": self.batch}).mappings()
+        ]
 
 
 def evaluate(conn, records, compiled):
@@ -167,7 +228,7 @@ def evaluate(conn, records, compiled):
     enrich_hashes(events, compiled.catalog)
     fields = {f for r in compiled.rules for f in r["required_fields"]}
     detections = detect(PostgresStore(conn, events, fields), compiled.rules, events)
-    verified = {e['id_evento'] for e in events if e['verified_malware']}
+    verified = {e["id_evento"] for e in events if e["verified_malware"]}
     for detection in detections:
-        detection['verified_ioc'] = bool(verified.intersection(detection['event_ids']))
+        detection["verified_ioc"] = bool(verified.intersection(detection["event_ids"]))
     return detections, metrics

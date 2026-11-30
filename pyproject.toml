@@ -1,0 +1,7 @@
+[tool.ruff]
+line-length = 100
+src = ["."]
+
+[tool.ruff.format]
+indent-style = "space"
+skip-magic-trailing-comma = false

@@ -1,7 +1,7 @@
 import {useEffect, useState} from 'react'
 import {mutate} from '../auth/client'
 import {useAuth} from '../auth/context'
-import {mappingReviewLabels, reviewLabels} from '../analysis/iocEvidence'
+import {mappingReviewLabels, reviewLabels} from '../analysis/ioc/iocEvidence'
 
 export type ReviewState='pendiente'|'confirmado'|'descartado'|'mixto'
 export function ReviewControls({kind,id,state,reviewedAt,canConfirm=true,automatic=false,onReviewed}:{kind:'observacion_ioc'|'mitre',id:string,state:ReviewState,reviewedAt?:string|null,canConfirm?:boolean,automatic?:boolean,onReviewed?:(state:ReviewState)=>void}){

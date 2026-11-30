@@ -11,7 +11,7 @@ import {
   reauthData,
   useTask,
 } from "./components";
-import { PasswordCreationFields } from "./PasswordCreationFields";
+import { PasswordCreationFields } from "./onboarding/PasswordCreationFields";
 
 export function SessionControls() {
   const { session, logout } = useAuth(),

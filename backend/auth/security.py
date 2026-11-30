@@ -1,4 +1,5 @@
 """Library-backed password hashing, TOTP and authenticated encryption."""
+
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -24,7 +25,9 @@ def opaque_token():
 
 
 def fingerprint(settings, purpose, value):
-    return hmac.new(settings.secret.encode(), (purpose + ":" + value).encode(), hashlib.sha256).hexdigest()
+    return hmac.new(
+        settings.secret.encode(), (purpose + ":" + value).encode(), hashlib.sha256
+    ).hexdigest()
 
 
 def verify_password(encoded, value):
@@ -37,14 +40,31 @@ def verify_password(encoded, value):
 def password_strength(value, personal=()):
     length_ok = 12 <= len(value) <= 128
     common = re.sub(r"[^a-záéíóúñ]", "", value.casefold())
-    common_ok = common not in {"contraseña", "contrasena", "password", "administrador", "tacticlens", "bienvenido", "seguridad", "ecuador"}
-    score = zxcvbn(value, user_inputs=[str(x) for x in personal if x], max_length=128)["score"] * 25 if value and len(value) <= 128 else 0
+    common_ok = common not in {
+        "contraseña",
+        "contrasena",
+        "password",
+        "administrador",
+        "tacticlens",
+        "bienvenido",
+        "seguridad",
+        "ecuador",
+    }
+    score = (
+        zxcvbn(value, user_inputs=[str(x) for x in personal if x], max_length=128)["score"] * 25
+        if value and len(value) <= 128
+        else 0
+    )
     if not length_ok:
         score = min(score, 50)
     if not common_ok:
         score = min(score, 25)
-    return {"porcentaje": score, "longitud_valida": length_ok, "no_comun": common_ok,
-            "aceptable": length_ok and common_ok and score >= 75}
+    return {
+        "porcentaje": score,
+        "longitud_valida": length_ok,
+        "no_comun": common_ok,
+        "aceptable": length_ok and common_ok and score >= 75,
+    }
 
 
 def validate_password(value, personal=()):
@@ -54,7 +74,9 @@ def validate_password(value, personal=()):
     if not strength["no_comun"]:
         raise ValueError("Elija una contraseña menos común")
     if not strength["aceptable"]:
-        raise ValueError("La contraseña debe alcanzar al menos 75% de fortaleza estimada; use varias palabras poco relacionadas")
+        raise ValueError(
+            "La contraseña debe alcanzar al menos 75% de fortaleza estimada; use varias palabras poco relacionadas"
+        )
     return value
 
 
@@ -73,4 +95,4 @@ def matching_interval(secret, code, last_interval, at=None):
 def recovery_codes():
     # 128 random bits per one-time recovery code; HMAC hashes only go into SQL.
     values = [secrets.token_hex(16) for _ in range(10)]
-    return ["-".join(value[i:i+8] for i in range(0, 32, 8)) for value in values]
+    return ["-".join(value[i : i + 8] for i in range(0, 32, 8)) for value in values]

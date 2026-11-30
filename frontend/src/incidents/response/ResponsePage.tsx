@@ -6,7 +6,7 @@ import {useMonitorQuery} from '../../monitoring/Realtime'
 import {EvidenceLink,eventsFrom,input,ResponseBoard,Timeline} from './ResponseBoard'
 import {ResponseReport} from './ResponseReport'
 import {DraftPanel} from './DraftPanel'
-import {useLegacySafeguards} from '../../analysis/legacySafeguards'
+import {useLegacySafeguards} from '../../analysis/safeguards/legacySafeguards'
 import {actionStates,origins,pathFor,phases,planStates,priorities,type Action,type Antecedent,type Lot,type Page,type Person,type Phase,type Plan} from './model'
 import './response.css'
 

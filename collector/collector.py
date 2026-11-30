@@ -1,4 +1,5 @@
 """Run on Ubuntu beside Cowrie. Standard library only."""
+
 import glob
 import hashlib
 import json
@@ -49,24 +50,35 @@ def next_file(state):
 
 def send(events):
     payload = json.dumps({"eventos": events}).encode("utf-8")
-    request = urllib.request.Request(URL, data=payload, headers={"Content-Type": "application/json", "X-API-Key": KEY}, method="POST")
+    request = urllib.request.Request(
+        URL,
+        data=payload,
+        headers={"Content-Type": "application/json", "X-API-Key": KEY},
+        method="POST",
+    )
     with urllib.request.urlopen(request, timeout=10) as response:
         return 200 <= response.status < 300
 
 
 def heartbeat():
     root = URL.rsplit("/", 1)[0]
-    request = urllib.request.Request(root + "/heartbeat", data=b"{}", headers={"Content-Type": "application/json", "X-API-Key": KEY}, method="POST")
+    request = urllib.request.Request(
+        root + "/heartbeat",
+        data=b"{}",
+        headers={"Content-Type": "application/json", "X-API-Key": KEY},
+        method="POST",
+    )
     with urllib.request.urlopen(request, timeout=10) as response:
         return 200 <= response.status < 300
 
 
 def main():
     import fcntl
+
     if not URL:
-        raise SystemExit('INGEST_URL requerida')
+        raise SystemExit("INGEST_URL requerida")
     if not KEY:
-        raise SystemExit('INGEST_API_KEY requerida')
+        raise SystemExit("INGEST_API_KEY requerida")
     lock_path = STATE.with_suffix(STATE.suffix + ".lock")
     lock = lock_path.open("a+")
     try:
@@ -104,7 +116,10 @@ def main():
                     print(f"JSON inválido en {path}:{start}; esperando corrección")
                     batch = []
                     break
-                source = f"{current['inode'][0]}:{current['inode'][1]}:{start}:" + hashlib.sha256(line).hexdigest()
+                source = (
+                    f"{current['inode'][0]}:{current['inode'][1]}:{start}:"
+                    + hashlib.sha256(line).hexdigest()
+                )
                 event["_collector"] = {"source_id": source}
                 batch.append(event)
                 end = stream.tell()
@@ -127,4 +142,6 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit('Recolector directo retirado para esta instalación. Use la cola SQLite existente y sqlite_sender.py; no ejecute dos emisores.')
+    raise SystemExit(
+        "Recolector directo retirado para esta instalación. Use la cola SQLite existente y sqlite_sender.py; no ejecute dos emisores."
+    )

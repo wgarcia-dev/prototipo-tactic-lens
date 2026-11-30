@@ -4,7 +4,7 @@ import {Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis
 import {api} from '../auth/client'
 import {useMonitorQuery as usePolling, useRealtime} from '../monitoring/Realtime'
 import {sameSnapshot} from '../monitoring/polling'
-import {eventEvidencePath} from '../analysis/iocEvidence'
+import {eventEvidencePath} from '../analysis/ioc/iocEvidence'
 import {Header,Metric,ErrorBox,SessionTable,date,type Session} from './shared'
 
 type RecentCommand = {id_evento:number,id_evento_texto:string,id_sesion:string,fecha_hora:string,comando:string}

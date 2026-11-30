@@ -1,7 +1,7 @@
 import {useEffect,useState,type FormEvent} from 'react'
 import {Link} from 'react-router-dom'
 import {useDraggable,useDroppable} from '@dnd-kit/core'
-import {BoardDrawer,KanbanInteraction} from '../../analysis/SafeguardBoard'
+import {BoardDrawer,KanbanInteraction} from '../../analysis/safeguards/SafeguardBoard'
 import {api,mutate} from '../../auth/client'
 import {useAuth} from '../../auth/context'
 import {useMonitorQuery} from '../../monitoring/Realtime'

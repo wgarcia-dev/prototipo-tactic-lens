@@ -1,5 +1,5 @@
 @echo off
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\windows\Iniciar-TacticLens.ps1" -NoAbrirNavegador
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\windows\runtime\Iniciar-TacticLens.ps1" -NoAbrirNavegador
 if errorlevel 1 (
   echo No se pudo iniciar TacticLens. Revise el mensaje anterior.
   pause

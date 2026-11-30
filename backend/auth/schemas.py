@@ -1,4 +1,5 @@
 """All critical identity validation lives on the server."""
+
 import re
 import unicodedata
 from typing import Literal
@@ -6,12 +7,14 @@ from typing import Literal
 from email_validator import validate_email, EmailNotValidError
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
-from .security import validate_password
+from backend.auth.security import validate_password
 
 
 def email(value):
     try:
-        normalized = validate_email(value.strip(), check_deliverability=False, allow_smtputf8=False).ascii_email
+        normalized = validate_email(
+            value.strip(), check_deliverability=False, allow_smtputf8=False
+        ).ascii_email
     except EmailNotValidError:
         raise ValueError("Correo electrónico inválido") from None
     if not normalized or len(normalized) > 254:
@@ -25,7 +28,10 @@ def cedula(value):
     province = int(value[:2])
     if (province not in range(1, 25) and province != 30) or int(value[2]) >= 6:
         raise ValueError("Cédula de persona natural inválida")
-    total = sum((int(d)*2 if int(d)*2 < 10 else int(d)*2-9) if i % 2 == 0 else int(d) for i, d in enumerate(value[:9]))
+    total = sum(
+        (int(d) * 2 if int(d) * 2 < 10 else int(d) * 2 - 9) if i % 2 == 0 else int(d)
+        for i, d in enumerate(value[:9])
+    )
     if (10 - total % 10) % 10 != int(value[-1]):
         raise ValueError("Dígito verificador de cédula inválido")
     return value
@@ -62,12 +68,15 @@ class RegistrationProfile(EmailPayload):
     def username(cls, value):
         value = unicodedata.normalize("NFKC", value).strip().lower()
         if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{2,63}", value):
-            raise ValueError("Usuario: entre 3 y 64 letras ASCII, números, punto, guion o guion bajo")
+            raise ValueError(
+                "Usuario: entre 3 y 64 letras ASCII, números, punto, guion o guion bajo"
+            )
         return value
 
 
 class Registration(RegistrationProfile):
     """Password-based identity input for the trusted bootstrap CLI, not public signup."""
+
     password: SecretStr = Field(max_length=128)
     confirmacion: SecretStr = Field(max_length=128)
 
@@ -75,7 +84,10 @@ class Registration(RegistrationProfile):
     def passwords(self):
         if self.password.get_secret_value() != self.confirmacion.get_secret_value():
             raise ValueError("Las contraseñas no coinciden")
-        validate_password(self.password.get_secret_value(), (self.nombres, self.apellidos, self.correo, self.nombre_usuario, self.cedula))
+        validate_password(
+            self.password.get_secret_value(),
+            (self.nombres, self.apellidos, self.correo, self.nombre_usuario, self.cedula),
+        )
         return self
 
 

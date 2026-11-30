@@ -1,7 +1,7 @@
 import './session-narrative.css'
 import {BookOpen, Compass, GitBranch, Search, ShieldAlert, Fingerprint, ShieldCheck} from 'lucide-react'
 import {Link} from 'react-router-dom'
-import {enrichmentStatusLabel,eventEvidencePath} from './iocEvidence'
+import {enrichmentStatusLabel,eventEvidencePath} from './ioc/iocEvidence'
 import {IncidentAssessment, type Assessment} from './IncidentAssessment'
 
 type AnalyticalSection = {title:string; paragraphs:string[]; columns:string[]; rows:string[][]};

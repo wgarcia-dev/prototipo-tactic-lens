@@ -1,4 +1,5 @@
 """Fail-closed settings; no baked-in cryptographic keys or accounts."""
+
 from dataclasses import dataclass
 import os
 from urllib.parse import urlparse
@@ -38,7 +39,9 @@ class Settings:
         secret = os.getenv("AUTH_SECRET_KEY", "")
         keys = os.getenv("AUTH_TOTP_KEYS", "")
         if len(secret) < 64 or not keys:
-            raise RuntimeError("Configure AUTH_SECRET_KEY y AUTH_TOTP_KEYS; ejecute python -m scripts.configure_auth")
+            raise RuntimeError(
+                "Configure AUTH_SECRET_KEY y AUTH_TOTP_KEYS; ejecute python -m scripts.identity.configure_auth"
+            )
         try:
             cipher = MultiFernet([Fernet(k.strip().encode()) for k in keys.split(",")])
         except (ValueError, TypeError):
@@ -49,23 +52,49 @@ class Settings:
         production = environment == "production"
         secure = os.getenv("AUTH_COOKIE_SECURE", "true").lower() == "true"
         public_url = os.getenv("AUTH_PUBLIC_URL", "http://127.0.0.1:5173").rstrip("/")
-        origins = frozenset(x.strip().rstrip("/") for x in os.getenv("AUTH_ALLOWED_ORIGINS", public_url).split(","))
-        if any(urlparse(o).scheme not in {"http", "https"} or not urlparse(o).netloc or urlparse(o).path for o in origins):
+        origins = frozenset(
+            x.strip().rstrip("/") for x in os.getenv("AUTH_ALLOWED_ORIGINS", public_url).split(",")
+        )
+        if any(
+            urlparse(o).scheme not in {"http", "https"}
+            or not urlparse(o).netloc
+            or urlparse(o).path
+            for o in origins
+        ):
             raise RuntimeError("AUTH_ALLOWED_ORIGINS debe contener orígenes HTTP(S) exactos")
-        if urlparse(public_url).scheme not in {"http", "https"} or urlparse(public_url).fragment or urlparse(public_url).query:
+        if (
+            urlparse(public_url).scheme not in {"http", "https"}
+            or urlparse(public_url).fragment
+            or urlparse(public_url).query
+        ):
             raise RuntimeError("AUTH_PUBLIC_URL inválida")
-        if production and (not secure or any(not o.startswith("https://") for o in origins) or not public_url.startswith("https://")):
+        if production and (
+            not secure
+            or any(not o.startswith("https://") for o in origins)
+            or not public_url.startswith("https://")
+        ):
             raise RuntimeError("Producción requiere HTTPS y AUTH_COOKIE_SECURE=true")
         if production and os.getenv("MAIL_TRANSPORT", "smtp") != "smtp":
             raise RuntimeError("El buzón de archivos solo está permitido en desarrollo")
-        return cls(secret, cipher, production, secure, origins, public_url,
-                   integer("AUTH_EMAIL_TTL_SECONDS", 300), integer("AUTH_RESEND_SECONDS", 60),
-                   integer("AUTH_MAX_ATTEMPTS", 5, maximum=20), integer("AUTH_CHALLENGE_SECONDS", 300),
-                   integer("AUTH_SESSION_SECONDS", 28800), integer("AUTH_IDLE_SECONDS", 1800),
-                   integer("AUTH_RESET_SECONDS", 900), integer("AUTH_REGISTRATION_PROOF_SECONDS", 900),
-                   integer("AUTH_TEMP_PASSWORD_SECONDS", 86400),
-                   integer("AUTH_RECOVERY_REQUEST_SECONDS", 86400),
-                   integer("AUTH_RECENT_ACTIVITY_SECONDS", 120, minimum=30, maximum=900))
+        return cls(
+            secret,
+            cipher,
+            production,
+            secure,
+            origins,
+            public_url,
+            integer("AUTH_EMAIL_TTL_SECONDS", 300),
+            integer("AUTH_RESEND_SECONDS", 60),
+            integer("AUTH_MAX_ATTEMPTS", 5, maximum=20),
+            integer("AUTH_CHALLENGE_SECONDS", 300),
+            integer("AUTH_SESSION_SECONDS", 28800),
+            integer("AUTH_IDLE_SECONDS", 1800),
+            integer("AUTH_RESET_SECONDS", 900),
+            integer("AUTH_REGISTRATION_PROOF_SECONDS", 900),
+            integer("AUTH_TEMP_PASSWORD_SECONDS", 86400),
+            integer("AUTH_RECOVERY_REQUEST_SECONDS", 86400),
+            integer("AUTH_RECENT_ACTIVITY_SECONDS", 120, minimum=30, maximum=900),
+        )
 
 
 SESSION_COOKIE = "tacticlens_session"

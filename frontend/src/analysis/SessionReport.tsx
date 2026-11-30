@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react'
 import {Link} from 'react-router-dom'
-import {eventEvidencePath, reportEventIds} from './iocEvidence'
+import {eventEvidencePath, reportEventIds} from './ioc/iocEvidence'
 import {Download, FileText} from 'lucide-react'
 import {api, apiBlob} from '../auth/client'
 

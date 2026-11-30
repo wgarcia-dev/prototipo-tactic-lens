@@ -19,6 +19,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
 
 from backend.storage.db import migration_credentials
+from scripts.database.migration_files import migration_files
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFERRED = {"008_limpieza_dominios.sql"}
@@ -166,7 +167,7 @@ def migration_status(conn):
     rows = dict(conn.execute(text("SELECT version,checksum FROM honeypot.schema_migration")).all())
     errors = []
     missing = []
-    for path in sorted((ROOT / "database/migrations").rglob("*.sql"), key=lambda path: path.name):
+    for path in migration_files().values():
         if path.name in rows:
             value = hashlib.sha256(path.read_text(encoding="utf-8").encode()).hexdigest()
             if value != rows[path.name]:

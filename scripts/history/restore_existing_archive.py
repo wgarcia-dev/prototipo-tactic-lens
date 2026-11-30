@@ -12,6 +12,7 @@ import uuid
 
 from dotenv import set_key
 from psycopg import sql
+from scripts.database.migration_files import migration_files
 from scripts.history.historical_database import (
     ROOT,
     configure_restored_roles,
@@ -84,10 +85,11 @@ def preflight(archive):
     }
     if not required <= counts.keys():
         raise RuntimeError("El respaldo no contiene todas las tablas integradas requeridas")
+    repository_migrations = migration_files()
     for name, checksum in migrations.items():
-        path = ROOT / "database/migrations" / name
+        path = repository_migrations.get(name)
         if (
-            not path.is_file()
+            path is None
             or hashlib.sha256(path.read_text(encoding="utf-8").encode()).hexdigest() != checksum
         ):
             raise RuntimeError("Migración distinta del repositorio integrado: " + name)

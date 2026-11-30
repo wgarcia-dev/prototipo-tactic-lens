@@ -2,7 +2,6 @@
 
 import hashlib
 import os
-from pathlib import Path
 
 from dotenv import load_dotenv
 from sqlalchemy import text
@@ -10,7 +9,7 @@ from sqlalchemy import text
 from backend.storage.db import migration_engine
 from backend.storage.db_access import configure_runtime_grants, verify_migration_owner
 
-MIGRATIONS = Path(__file__).resolve().parents[2] / "database" / "migrations"
+from scripts.database.migration_files import migration_files
 # Keep the published SQL and its checksum for collaborators who already applied
 # it. New installations must not delete historical evidence during integration.
 DEFERRED_DATA_MIGRATIONS = {"008_limpieza_dominios.sql"}
@@ -27,7 +26,7 @@ def migrate(engine, runtime_role=None):
             version varchar(100) PRIMARY KEY, checksum varchar(64) NOT NULL,
             aplicado_en timestamptz NOT NULL DEFAULT now())""")
         )
-        for path in sorted(MIGRATIONS.rglob("*.sql"), key=lambda path: path.name):
+        for path in migration_files().values():
             sql = path.read_text(encoding="utf-8")
             digest = hashlib.sha256(sql.encode()).hexdigest()
             previous = conn.scalar(

@@ -19,6 +19,7 @@
 @container (min-width:42rem) {
   .session-findings { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .session-findings > details:first-child, .session-findings > details[open] { grid-column:1/-1; }
+  .session-evaluation > details:last-child:nth-child(even) { grid-column:1/-1; }
 }
 
 .session-workspace { container-type:inline-size; min-width:0; }

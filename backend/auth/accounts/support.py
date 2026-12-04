@@ -11,6 +11,7 @@ from pydantic import Field, field_validator
 from sqlalchemy import select, text
 
 from backend.auth.mail.notifications import enqueue
+from backend.auth.mail.outbox_policy import retry_block
 from backend.auth.schemas import AdministrativeAction, EmailPayload
 from backend.auth.security import fingerprint, now
 from backend.auth.service import reauthenticate
@@ -185,20 +186,19 @@ def notifications(
             q.c.intentos,
             q.c.creado_en,
             q.c.ultimo_intento_en,
+            q.c.primer_intento_en,
             q.c.proximo_intento_en,
             q.c.aceptado_en,
             q.c.resultado,
+            q.c.estado_registro,
         )
         if estado:
             statement = statement.where(q.c.estado == estado)
-        return [
-            dict(row)
-            for row in conn.execute(
-                statement.order_by(q.c.creado_en.desc(), q.c.id_notificacion)
-                .limit(limit)
-                .offset(offset)
-            ).mappings()
-        ]
+        moment = now()
+        maximum = request.app.state.mail_config.max_attempts
+        rows = conn.execute(statement.order_by(q.c.creado_en.desc(), q.c.id_notificacion)
+                            .limit(limit).offset(offset)).mappings()
+        return [dict(row, reintento_disponible=retry_block(row, maximum, moment) is None) for row in rows]
 
 
 @router.post("/admin/notificaciones/{identifier}/reintentar", status_code=202)
@@ -215,21 +215,20 @@ def retry_notification(identifier: UUID, payload: AdministrativeAction, request:
         )
         if not row:
             raise AuthError(404, "Notificación no encontrada")
-        if (
-            row.estado not in {"fallido", "reintento"}
-            or row.intentos >= request.app.state.mail_config.max_attempts
-        ):
+        moment = now()
+        blocked = retry_block(row, request.app.state.mail_config.max_attempts, moment)
+        if blocked == "estado_o_limite":
             raise AuthError(409, "La notificación no admite más reintentos")
-        if row.primer_intento_en and row.primer_intento_en <= now() - timedelta(hours=23):
+        if blocked == "ventana_idempotencia_vencida":
             raise AuthError(
                 409, "La ventana segura de idempotencia expiró; revise el caso manualmente"
             )
-        if row.proximo_intento_en and row.proximo_intento_en > now():
+        if blocked == "reintento_programado":
             raise AuthError(409, "Espere hasta la fecha indicada para volver a intentar")
         conn.execute(
             q.update()
             .where(q.c.id_notificacion == identifier)
-            .values(estado="reintento", proximo_intento_en=now())
+            .values(estado="reintento", proximo_intento_en=moment)
         )
         audit(
             conn,

@@ -1,0 +1,17 @@
+{
+  "metadata": {
+    "origen": "Microcorpus sintético de telemetría benigna para regresión local",
+    "independiente": false,
+    "criterio": "La etiqueta describe el comportamiento observable en una entrada registrada, sin atribuir éxito, impacto ni intención. Los negativos carecen de evidencia suficiente para mapear la técnica."
+  },
+  "casos": [
+    {"id":"shell-sistema","modalidad":"cowrie_shell","comandos":["hostname"],"esperados":["T1082"]},
+    {"id":"proxy-archivos","modalidad":"cowrie_proxy","comandos":["ls -l /tmp"],"esperados":["T1083"]},
+    {"id":"llm-identidad","modalidad":"cowrie_llm","comandos":["whoami"],"esperados":["T1033"]},
+    {"id":"shell-procesos","modalidad":"cowrie_shell","comandos":["ps aux"],"esperados":["T1057"]},
+    {"id":"proxy-varios-comportamientos","modalidad":"cowrie_proxy","comandos":["uname -a","id","ls"],"esperados":["T1082","T1033","T1083"]},
+    {"id":"llm-texto-citado","modalidad":"cowrie_llm","comandos":["echo whoami"],"esperados":[]},
+    {"id":"shell-un-rechazo","modalidad":"cowrie_shell","fallos_auth":1,"esperados":[]},
+    {"id":"proxy-sin-consulta","modalidad":"cowrie_proxy","comandos":["pwd"],"esperados":[]}
+  ]
+}

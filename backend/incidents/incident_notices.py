@@ -3,7 +3,7 @@
 from datetime import timedelta
 import os
 
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import Text, and_, case, cast, func, literal, select
 from sqlalchemy.dialects.postgresql import insert
 
 from backend.analysis.analysis_state import digest
@@ -14,9 +14,10 @@ from backend.live.realtime import notify_change
 
 TEXT = {
     "candidato": "Nuevo candidato a incidente",
-    "plan_generado": "Borrador generado por IA",
-    "plan_pendiente": "Borrador pendiente de aprobación",
-    "generacion_fallida": "Error al generar el borrador",
+    "plan_generado": "Propuesta generada por IA",
+    "plan_pendiente": "Propuesta pendiente de revisión",
+    "generacion_fallida": "Error al generar la propuesta",
+    "presupuesto_agotado": "Generación de propuestas pausada por presupuesto",
     "asignada": "Nueva acción asignada",
     "reasignada": "Responsable de acción cambiado",
     "sin_responsable": "Acción pendiente de asignación",
@@ -170,6 +171,29 @@ def visible_notices(tables, sensors, user):
         )
         .exists(),
     )
+
+
+def single_draft_notice(tables):
+    notices = tables["incidente_aviso"]
+    generated = notices.alias("aviso_generado")
+    jobs = tables["incidente_borrador"]
+
+    def draft_key(kind):
+        values = func.json_build_array(jobs.c.id_incidente, literal("None"), literal(kind), jobs.c.id_borrador)
+        # UUIDs and these fixed labels contain no spaces. Match the compact JSON used by digest().
+        compact = func.replace(cast(values, Text), " ", "")
+        return func.encode(func.sha256(func.convert_to(compact, "UTF8")), "hex")
+
+    duplicate = select(1).select_from(jobs.join(generated, and_(
+        generated.c.id_incidente == jobs.c.id_incidente,
+        generated.c.clave == draft_key("plan_generado"),
+    ))).where(
+        jobs.c.id_incidente == notices.c.id_incidente,
+        generated.c.destinatario == notices.c.destinatario,
+        generated.c.tipo == "plan_generado",
+        notices.c.clave == draft_key("plan_pendiente"),
+    ).correlate(notices).exists()
+    return ~and_(notices.c.tipo == "plan_pendiente", duplicate)
 
 
 def response_notice(ctx, operation, row=None, previous=None):

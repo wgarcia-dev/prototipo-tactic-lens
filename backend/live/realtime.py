@@ -25,6 +25,7 @@ DOMAINS = (
     "iocs",
     "mitre",
     "salvaguardas",
+    "sigma",
     "incidentes",
     "respuesta_incidentes",
     "avisos_incidentes",
@@ -33,7 +34,8 @@ DOMAINS = (
 logger = logging.getLogger(__name__)
 
 
-def notify_change(conn, sensors, *domains, events=(), received_at=None, recipients=None):
+def notify_change(conn, sensors, *domains, events=(), received_at=None, recipients=None,
+                  include_admins=False):
     """Register a small invalidation on the write transaction itself."""
     payload = {
         "sensores": sorted({str(sensor) for sensor in sensors}),
@@ -43,6 +45,8 @@ def notify_change(conn, sensors, *domains, events=(), received_at=None, recipien
     }
     if recipients is not None:
         payload["destinatarios"] = sorted({str(user) for user in recipients})
+    if include_admins:
+        payload["incluir_administradores"] = True
     conn.execute(
         text("SELECT pg_notify(:channel, :payload)"),
         {"channel": CHANNEL, "payload": json.dumps(payload, separators=(",", ":"))},
@@ -101,11 +105,15 @@ class PostgresMonitor:
             if not domains:
                 return None
             notice = {"dominios": domains}
-            if "avisos_incidentes" in domains:
-                recipient_ids = value.get("destinatarios")
-                if not isinstance(recipient_ids, list) or not recipient_ids:
+            if any(domain in domains for domain in ("avisos_incidentes", "respuesta_incidentes")):
+                recipient_ids = value.get("destinatarios", [])
+                if isinstance(recipient_ids, list):
+                    notice["destinatarios"] = recipient_ids
+                else:
                     return None
-                notice["destinatarios"] = recipient_ids
+                notice["incluir_administradores"] = value.get(
+                    "incluir_administradores", "destinatarios" not in value
+                ) is True
             if "sesiones" in domains:
                 events = value.get("eventos") or []
                 if isinstance(events, list):
@@ -122,6 +130,23 @@ class PostgresMonitor:
     def dispatch(self, notice):
         if "panel" in notice["dominios"]:
             self.cache.invalidate()
+        if "destinatarios" in notice:
+            recipients = notice["destinatarios"]
+            domains = notice["dominios"]
+            restricted = ("avisos_incidentes", "respuesta_incidentes")
+            public = [domain for domain in domains if domain not in restricted]
+            if public:
+                self.emit({**notice, "dominios": public, "destinatarios": None,
+                           "incluir_administradores": False})
+            if "respuesta_incidentes" in domains:
+                self.emit({"dominios": ["respuesta_incidentes"], "destinatarios": recipients,
+                           "incluir_administradores": notice["incluir_administradores"]})
+            if recipients and "avisos_incidentes" in domains:
+                self.emit({"dominios": ["avisos_incidentes"], "destinatarios": recipients})
+            return
+        self.emit(notice)
+
+    def emit(self, notice):
         self.hub.loop.call_soon_threadsafe(
             self.hub._broadcast,
             {"tipo": "cambio", "confirmado_api": datetime.now(timezone.utc).isoformat(), **notice},
@@ -139,12 +164,12 @@ class MonitorHub:
         self.revision = 0
         self.clients = {}
 
-    def subscribe(self, user):
-        if len(self.clients) >= 64 or sum(owner == user for owner, _ in self.clients.values()) >= 3:
+    def subscribe(self, user, admin=False):
+        if len(self.clients) >= 64 or sum(owner == user for owner, _, _ in self.clients.values()) >= 3:
             raise ValueError("limite_conexiones")
         queue = asyncio.Queue(maxsize=1)
         key = uuid4().hex
-        self.clients[key] = (user, queue)
+        self.clients[key] = (user, admin, queue)
         return key, queue
 
     def unsubscribe(self, key):
@@ -153,13 +178,15 @@ class MonitorHub:
     def _broadcast(self, notice):
         self.revision += 1
         recipients = notice.get("destinatarios")
+        include_admins = notice.get("incluir_administradores", False)
         notice = {
-            **{key: value for key, value in notice.items() if key != "destinatarios"},
+            **{key: value for key, value in notice.items()
+               if key not in {"destinatarios", "incluir_administradores"}},
             "revision": self.revision,
             "epoca": self.epoch,
         }
-        for user, queue in tuple(self.clients.values()):
-            if recipients is not None and user not in recipients:
+        for user, admin, queue in tuple(self.clients.values()):
+            if recipients is not None and user not in recipients and not (admin and include_admins):
                 continue
             # Coalesce invalidations, never durable events. Slow tabs resync SQL.
             if queue.full():
@@ -198,7 +225,7 @@ def authorize_socket(ws, initial=False):
                 account_limit=40,
                 ip_limit=120,
             )
-        return str(user.id_usuario)
+        return str(user.id_usuario), user.rol == "administrador"
 
 
 async def monitor_socket(ws: WebSocket):
@@ -215,7 +242,7 @@ async def monitor_socket(ws: WebSocket):
     hub = ws.app.state.monitor_hub
     try:
         user = await run_in_threadpool(authorize_socket, ws, True)
-        key, queue = hub.subscribe(user)
+        key, queue = hub.subscribe(*user)
     except AuthError:
         await ws.close(code=4401)
         return
@@ -249,7 +276,9 @@ async def monitor_socket(ws: WebSocket):
                     receive_task = asyncio.create_task(ws.receive_text())
                 if change_task in done or hub.loop.time() >= next_check:
                     # Never send a new notice to a suspended/revoked/incomplete account.
-                    await run_in_threadpool(authorize_socket, ws)
+                    if await run_in_threadpool(authorize_socket, ws) != user:
+                        await ws.close(code=1001)
+                        break
                     if hub.loop.time() - last_pong > CLIENT_IDLE_SECONDS:
                         await ws.close(code=1001)
                         break

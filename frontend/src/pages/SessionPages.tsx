@@ -14,6 +14,7 @@ import {eventEvidencePath, sessionEvidencePath} from '../analysis/ioc/iocEvidenc
 import {ObservableLinks, type MappingEvidence, type ObservableLink} from '../analysis/ioc/IocCorrelations'
 import {SessionReport} from '../analysis/SessionReport'
 import {AnalysisStatus, type AnalysisValidity, type AttemptStatus} from '../analysis/AnalysisStatus'
+import {analysisPresentation, analysisText} from '../presentation/analysisText'
 import {Header,Metric,ErrorBox,LiveStatus,SessionTable,PAGE_SIZE,usePagedData,Pager,date,analysisActionLabel,type Session,type Event} from './shared'
 
 type AnalysisAction = {id_accion:string,tipo_accion:string,descripcion:string,confianza:number|null,eventos_texto:string[],observables:ObservableLink[],mitre:MappingEvidence[]}
@@ -147,7 +148,7 @@ function SessionDetail(){
   const epoch=useRef(0)
   const submission=useSessionAnalysisRun<Analysis,Session>(id,(detail,current)=>{
     epoch.current++
-    setSession(current);setAnalysis(detail)
+    setSession(current);setAnalysis(analysisPresentation(detail))
   })
   useEffect(()=>{setSession(null);setAnalysis(null)},[id,requestedAnalysis])
   usePolling(async signal=>{
@@ -161,7 +162,7 @@ function SessionDetail(){
       const detail=key?await api<Analysis>('/analisis/'+encodeURIComponent(key),{signal}):null
       if(signal.aborted||revision!==epoch.current)return
       if(detail&&detail.id_sesion!==id)throw new Error('El análisis seleccionado pertenece a otra sesión.')
-      setAnalysis(previous=>sameSnapshot(previous,detail))
+      setAnalysis(previous=>sameSnapshot(previous,analysisPresentation(detail)))
       setError('')
     }catch(failure){if(!signal.aborted&&revision===epoch.current)setError((failure as Error).message);throw failure}
   },5000,[id,requestedAnalysis],['sesiones','analisis','iocs','mitre','salvaguardas'])
@@ -217,7 +218,7 @@ export function AnalysisPage(){
   const epoch=useRef(0)
   const submission=useSessionAnalysisRun<Analysis,Session>(id,(detail,current)=>{
     epoch.current++
-    setSnapshot(detail);setSession(current)
+    setSnapshot(analysisPresentation(detail));setSession(current)
     setSessions(rows=>rows.map(row=>row.id_sesion===current.id_sesion?current:row))
   })
   useEffect(()=>{setError('')},[id])
@@ -237,7 +238,7 @@ export function AnalysisPage(){
       ])
       if(signal.aborted||revision!==epoch.current)return
       if(detail&&detail.id_sesion!==id)throw new Error('El análisis recibido pertenece a otra sesión.')
-      setSnapshot(previous=>sameSnapshot(previous,detail))
+      setSnapshot(previous=>sameSnapshot(previous,analysisPresentation(detail)))
       if(recent)setRecentEvents(previous=>sameSnapshot(previous,{id,rows:recent}))
       loaded.current={id,events:current.eventos??0}
       setError('')
@@ -299,7 +300,7 @@ export function AnalysisPage(){
             {id&&<Link className="accent text-xs hover:underline" to={sessionEvidencePath(id)}>Ver cronología</Link>}
           </div>
           <ul className="space-y-2 mt-3">{id&&commands.map(event=><li key={event.id_evento_texto??event.id_evento} className="bg-[#0d192a] rounded p-3 text-xs font-mono">
-            <span className="break-words">$ {String(event.datos_originales.input??'')}</span>
+            <span className="break-words">{commandPreview(String(event.datos_originales.input??''))}</span>
             <div className="muted mt-1">{date(event.fecha_hora)} · <Link className="accent underline" to={eventEvidencePath(id,event.id_evento_texto??String(event.id_evento))}>Evento #{event.id_evento_texto??event.id_evento}</Link></div>
           </li>)}</ul>
           {!commands.length&&<p className="muted text-sm mt-3">Todavía no hay comandos en esta sesión.</p>}
@@ -308,4 +309,8 @@ export function AnalysisPage(){
       </section>
     </div>
   </>
+}
+
+function commandPreview(input:string) {
+  return analysisText(input)===input ? `$ ${input}` : 'Consulte la entrada exacta en el evento citado.'
 }

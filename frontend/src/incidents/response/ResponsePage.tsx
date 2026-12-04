@@ -1,11 +1,14 @@
 import {useEffect,useRef,useState,type FormEvent,type ReactNode} from 'react'
 import {Link,useParams,useSearchParams} from 'react-router-dom'
-import {api,mutate} from '../../auth/client'
+import {api,mutate} from '../../presentation/analysisApi'
 import {useAuth} from '../../auth/context'
 import {useMonitorQuery} from '../../monitoring/Realtime'
-import {EvidenceLink,eventsFrom,input,ResponseBoard,Timeline} from './ResponseBoard'
+import {eventsFrom,input,ResponseBoard} from './ResponseBoard'
+import {EvidenceLink} from './ActionEvidence'
+import {Timeline} from './ActionHistory'
 import {ResponseReport} from './ResponseReport'
 import {DraftPanel} from './DraftPanel'
+import {SafeguardComparison,type ComparedDraft} from './SafeguardComparison'
 import {useLegacySafeguards} from '../../analysis/safeguards/legacySafeguards'
 import {actionStates,origins,pathFor,phases,planStates,priorities,type Action,type Antecedent,type Lot,type Page,type Person,type Phase,type Plan} from './model'
 import './response.css'
@@ -84,7 +87,7 @@ function PlanEditor({plan,path,onSaved}:{plan:Plan;path:string;onSaved:()=>void}
         cancelar:pending.filter(action=>form.get(action.id_accion)==='cancelar').map(action=>action.id_accion)}:{}),
     })
   }}>
-    {!review&&plan.borrador&&<p className="muted text-sm">Borrador de la evaluación vigente. Revise el alcance y el criterio antes de abrir el plan.</p>}
+    {!review&&plan.borrador&&<p className="muted text-sm">Propuesta de la evaluación vigente. Revise el alcance y el criterio antes de abrir el plan.</p>}
     <Field name="objetivo" label="Objetivo del plan" value={plan.objetivo??plan.borrador?.objetivo}/>
     <Field name="alcance" label="Alcance autorizado" value={plan.alcance??plan.borrador?.alcance}/>
     <Field name="criterio_cierre" label="Criterio de cierre" value={plan.criterio_cierre??plan.borrador?.criterio_cierre}/>
@@ -123,10 +126,11 @@ function CreateAction({plan,path,done}:{plan:Plan;path:string;done:()=>void}) {
 }
 
 function Lifecycle({plan,path,done}:{plan:Plan;path:string;done:()=>void}) {
-  const available=[...(plan.elegible&&!plan.desactualizada&&plan.estado==='en_respuesta'?['resolver']:[]),
-    ...(plan.elegible&&!plan.desactualizada&&plan.estado==='resuelto'?['cerrar']:[]),
-    ...(plan.elegible&&['resuelto','cerrado','cancelado'].includes(plan.estado)?['reabrir']:[]),
-    ...(!plan.elegible&&['en_respuesta','resuelto'].includes(plan.estado)?['cancelar']:[])]
+  const confirmed=plan.elegible&&!plan.investigacion_preliminar
+  const available=[...(confirmed&&!plan.desactualizada&&plan.estado==='en_respuesta'?['resolver']:[]),
+    ...(confirmed&&!plan.desactualizada&&plan.estado==='resuelto'?['cerrar']:[]),
+    ...(confirmed&&['resuelto','cerrado','cancelado'].includes(plan.estado)?['reabrir']:[]),
+    ...(!plan.elegible&&!plan.fases_preliminares_aprobables?.length&&['en_respuesta','resuelto'].includes(plan.estado)?['cancelar']:[])]
   const [op,setOp]=useState('')
   if(!available.length)return null
   const label:Record<string,string>={resolver:'Resolver',cerrar:'Cerrar',reabrir:'Reabrir',cancelar:'Cancelar'}
@@ -182,28 +186,38 @@ function Recommendations({plan,path,admin,done}:{plan:Plan;path:string;admin:boo
   </details>
 }
 
-function Antecedents({plan,path,admin,done}:{plan:Plan;path:string;admin:boolean;done:()=>void}) {
+function Antecedents({plan,path,admin,done,revision}:{plan:Plan;path:string;admin:boolean;done:()=>void;revision:number}) {
   const [open,setOpen]=useState(false), [data,setData]=useState<{items:Antecedent[];omitidos:number}>()
   const [selected,setSelected]=useState<Antecedent>(), [error,setError]=useState('')
+  const [draft,setDraft]=useState<ComparedDraft>(),[comparisonError,setComparisonError]=useState('')
   useEffect(()=>{
     if(!open)return
     const request=new AbortController()
     api<{items:Antecedent[];omitidos:number}>(path+'/antecedentes',{signal:request.signal})
-      .then(item=>{if(!request.signal.aborted)setData(item)})
+      .then(item=>{if(!request.signal.aborted){setData(item);setError('')}})
       .catch(failure=>{if(!request.signal.aborted)setError(failure.message)})
+    if(plan.automatizacion_disponible)api<{items:ComparedDraft[]}>(path+'/borradores',{signal:request.signal})
+      .then(value=>{if(!request.signal.aborted){
+        setDraft(value.items.find(item=>item.vigente&&item.estado==='disponible'));setComparisonError('')
+      }})
+      .catch(failure=>{if(!request.signal.aborted)setComparisonError(failure.message)})
     return ()=>request.abort()
-  },[open,path,plan.revision_evaluacion_actual])
+  },[open,path,plan.revision_evaluacion_actual,plan.automatizacion_disponible,revision])
   return <details className="panel p-4" onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary className="font-semibold cursor-pointer">Antecedentes de análisis y salvaguardas</summary>
     {error&&<p role="alert">{error}</p>}
+    {comparisonError&&<p role="alert">{comparisonError}</p>}
     {data&&<div className="space-y-3 mt-3">
       {!data.items.length&&<p className="muted">La evaluación no cita análisis con recomendaciones.</p>}
       {!!data.omitidos&&<p className="muted">{data.omitidos} antecedentes omitidos.</p>}
       {data.items.map(item=><article key={item.id_analisis+':'+item.posicion} className="border-t line pt-2">
         <strong>{item.recomendacion.salvaguarda??'Recomendación histórica'}</strong>
         <p className="text-sm muted">{item.recomendacion.objetivo}</p>
-        {item.importable&&admin&&plan.estado==='en_respuesta'&&!plan.desactualizada&&
-          <button className="btn-secondary" onClick={()=>setSelected(item)}>Vincular como propuesta</button>}
+        <SafeguardComparison item={item} draft={draft}/>
+        {item.id_accion_vinculada&&<Link className="accent underline" to={'?accion='+item.id_accion_vinculada}>Consultar actuación vinculada</Link>}
+        {item.importable&&!item.id_accion_vinculada&&admin&&plan.elegible&&!plan.investigacion_preliminar&&
+          plan.estado==='en_respuesta'&&!plan.desactualizada&&
+          <button className="btn-secondary" onClick={()=>setSelected(item)}>Incorporar como propuesta</button>}
         {!item.importable&&<p className="text-sm muted">Sin citas suficientes para importar.</p>}
       </article>)}
       {selected&&<SaveForm label="Confirmar vínculo" onSaved={()=>{setSelected(undefined);done()}} run={form=>mutate(path+'/importaciones',{
@@ -246,12 +260,18 @@ function IncidentResponse({id}:{id:string}) {
   function done(){setEditor(undefined);setStatus('Cambios registrados.');reload(value=>value+1)}
   if(!plan)return error?<div role="alert">{error} <button className="btn-secondary" onClick={()=>reload(value=>value+1)}>Reintentar</button></div>
     :<p role="status">Cargando respuesta…</p>
-  const editable=plan.estado==='en_respuesta'&&!plan.desactualizada
+  const preliminary=!!plan.investigacion_preliminar
+  const eligiblePreliminary=!!plan.fases_preliminares_aprobables?.length
+  const editable=admin&&plan.elegible&&!preliminary&&plan.estado==='en_respuesta'&&!plan.desactualizada
+  const canReviewPlan=admin&&(plan.elegible||preliminary&&!!plan.id_respuesta&&eligiblePreliminary)&&
+    ['sin_respuesta','en_respuesta'].includes(plan.estado)
   const formKey=plan.revision_respuesta+':'+plan.revision_evaluacion_actual
   return <div className="response-workspace space-y-5">
     <header className="border-b line pb-4 space-y-2">
       <div className="flex flex-wrap gap-3"><Link className="accent underline" to="/respuesta-incidentes">Tablero de respuesta</Link>
-        <Link className="accent underline" to={'/incidentes/'+id}>Evaluación del incidente</Link></div>
+        <Link className="accent underline" to={'/incidentes/'+id}>
+          {preliminary&&admin&&plan.id_respuesta?'Reevaluar expediente':'Evaluación del incidente'}
+        </Link></div>
       <h1 className="text-2xl font-bold">{plan.evaluacion.titulo}</h1>
       <p>{plan.evaluacion.resumen}</p>
       <p className="muted">Evaluación {plan.revision_evaluacion_actual} · {plan.evaluacion.decision.replaceAll('_',' ')}
@@ -259,9 +279,11 @@ function IncidentResponse({id}:{id:string}) {
     </header>
     {error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
     <section className="panel p-4 space-y-3"><div className="flex flex-wrap items-center gap-3">
-      <h2 className="font-semibold">Plan de respuesta</h2><span className="badge">{planStates[plan.estado]}</span>
+      <h2 className="font-semibold">{preliminary?'Investigación preliminar':'Plan de respuesta'}</h2>
+      <span className="badge">{planStates[plan.estado]}</span>
       {plan.desactualizada&&<span className="badge warn">Evaluación actualizada</span>}</div>
-      {!plan.elegible&&<p className="muted">La evaluación actual no habilita nuevas acciones.</p>}
+      {preliminary&&<p className="muted">La aprobación preliminar autoriza revisar y documentar evidencias. La contención, erradicación y recuperación requieren confirmación y autorización.</p>}
+      {!plan.elegible&&!eligiblePreliminary&&<p className="muted">La evaluación actual no habilita nuevas acciones.</p>}
       {plan.id_respuesta&&<dl className="grid gap-3 sm:grid-cols-2">
         {plan.detalle_plan?.titulo&&<div><dt className="font-semibold">Título del plan</dt><dd>{plan.detalle_plan.titulo}</dd></div>}
         {plan.origen&&<div><dt className="font-semibold">Procedencia</dt><dd>{origins[plan.origen]}</dd></div>}
@@ -272,7 +294,7 @@ function IncidentResponse({id}:{id:string}) {
         {plan.resolucion?.resultado&&<div><dt className="font-semibold">Resolución</dt><dd>{plan.resolucion.resultado}</dd></div>}
       </dl>}
       {plan.progreso?.total!==undefined&&<div className="space-y-2">
-        <p><strong>Progreso</strong> {plan.progreso.porcentaje_finalizado}% finalizado · {plan.progreso.vencidas} vencidas</p>
+        <p><strong>{admin?'Progreso':'Progreso de mis acciones'}</strong> {plan.progreso.porcentaje_finalizado}% finalizado · {plan.progreso.vencidas} vencidas</p>
         <p className="muted">{Object.entries(actionStates).map(([state,label])=>label+' '+(plan.progreso!.estados?.[state as Action['estado']]??0)).join(' · ')}</p>
         {plan.progreso.listo_resolver&&<p>Acciones regularizadas. Revise las evidencias para resolver.</p>}
         {plan.progreso.listo_cerrar&&<p>Resolución documentada. Revise el criterio para cerrar.</p>}
@@ -282,19 +304,20 @@ function IncidentResponse({id}:{id:string}) {
         {plan.evaluacion.evidencias.map(c=><li key={c.id_evento}><EvidenceLink event={c.id_evento} session={c.id_sesion}/> · {c.grado}</li>)}
       </ul></details>}
       <div className="flex flex-wrap gap-2">
-        {admin&&plan.elegible&&['sin_respuesta','en_respuesta'].includes(plan.estado)&&
+        {canReviewPlan&&
           <button className="btn-secondary" onClick={()=>setEditor(editor==='plan'?undefined:'plan')}>
             {plan.id_respuesta?'Revisar plan':'Crear plan'}</button>}
         {editable&&<button className="btn-secondary" onClick={()=>setEditor(editor==='accion'?undefined:'accion')}>Proponer acción</button>}
       </div>
-      {editor==='plan'&&plan.elegible&&<PlanEditor key={formKey} plan={plan} path={path} onSaved={done}/>}
+      {editor==='plan'&&canReviewPlan&&<PlanEditor key={formKey} plan={plan} path={path} onSaved={done}/>}
       {editor==='accion'&&editable&&<CreateAction key={formKey} plan={plan} path={path} done={done}/>}
     </section>
-    {plan.automatizacion_disponible&&<DraftPanel path={path} plan={plan} admin={admin} onChanged={done}/>}
+    {admin&&plan.automatizacion_disponible&&<DraftPanel path={path} plan={plan} admin={admin} onChanged={done}/>}
+    {(plan.id_respuesta||plan.evaluacion.evidencias.length>0)&&
+      <Antecedents key={formKey} plan={plan} path={path} admin={admin} done={done} revision={revision}/>}
     {plan.id_respuesta&&<>
       {admin&&<Lifecycle key={formKey} plan={plan} path={path} done={done}/>}
-      <Recommendations plan={plan} path={path} admin={admin} done={()=>reload(value=>value+1)}/>
-      <Antecedents key={formKey} plan={plan} path={path} admin={admin} done={done}/>
+      {admin&&!preliminary&&<Recommendations plan={plan} path={path} admin={admin} done={()=>reload(value=>value+1)}/>}
       <ResponseBoard incident={id} actionId={search.get('accion')} refresh={revision} onChanged={done}/>
       <section className="panel p-4"><h2 className="font-semibold">Historial de actuaciones</h2><Timeline path={path+'/historial'}/></section>
       <ResponseReport path={path}/>

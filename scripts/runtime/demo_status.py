@@ -1,13 +1,13 @@
 """Local prerequisite checks and safe sensor metadata; never sends email."""
 
 import argparse
-from dotenv import load_dotenv
 from sqlalchemy import inspect, select, text
 from backend.storage.db import database_engine
+from scripts.runtime.local_environment import load_local_environment
 
 
 def main():
-    load_dotenv()
+    load_local_environment()
     engine = database_engine()
     try:
         with engine.connect() as conn:

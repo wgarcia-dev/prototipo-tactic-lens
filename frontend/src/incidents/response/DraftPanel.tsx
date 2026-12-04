@@ -1,8 +1,10 @@
-import {useState,type FormEvent} from 'react'
+import {useRef,useState,type FormEvent} from 'react'
 import {api,mutate} from '../../auth/client'
 import {useMonitorQuery} from '../../monitoring/Realtime'
-import {EvidenceLink,eventsFrom,input} from './ResponseBoard'
+import {eventsFrom,input} from './ResponseBoard'
+import {EvidenceLink} from './ActionEvidence'
 import {dateTime,phases,priorities,type Person,type Phase,type Plan} from './model'
+import {analysisPresentation,analysisText} from '../../presentation/analysisText'
 
 type Priority=keyof typeof priorities
 type DraftAction={clave:string;fase:Phase;medida:string;descripcion:string;objetivo:string;justificacion:string;
@@ -11,16 +13,31 @@ type DraftAction={clave:string;fase:Phase;medida:string;descripcion:string;objet
 type Proposal={titulo:string;objetivo:string;resumen:string;alcance:string;estrategia:string;prioridad:Priority;
   resultado_esperado:string;criterio_resolucion:string;criterio_cierre:string;eventos:string[];acciones:DraftAction[]}
 type Choice={estado:'pendiente'|'elegible'|'rechazada';motivo:string;id_responsable?:string|null;id_accion?:string}
-type Version={version:number;motivo:string;creado_en:string;propuesta:{plan?:Proposal;abstencion?:string};decisiones:Record<string,Choice>}
+type Version={version:number;motivo:string;creado_en:string;actor?:string|null;propuesta:{plan?:Proposal;abstencion?:string};decisiones:Record<string,Choice>}
 type Assignee=Person&{rol:string;carga:number;en_curso:number}
 type Draft={id_borrador:string;creado_en:string;estado:string;vigente:boolean;historico:boolean;error_codigo?:string;
-  versiones:Version[];sugerencias?:Record<string,Assignee|null>;responsables?:Assignee[];wip_disponible?:boolean}
+  versiones:Version[];sugerencias?:Record<string,Assignee|null>;responsables?:Assignee[];wip_disponible?:boolean;
+  acciones_aprobables?:string[];
+  antecedentes?:{id:string;medida:string;eventos:string[]}[]}
 
 const DOMAIN=['respuesta_incidentes'] as const
+const reasonOperations={rechazar:'Confirmar rechazo',otra:'Confirmar nueva propuesta'} as const
+type ReasonOperation=keyof typeof reasonOperations
 const stateNames:Record<string,string>={pendiente:'En cola',en_proceso:'Generando',disponible:'Pendiente de revisión',
-  abstencion:'Evidencia insuficiente',fallido:'Generación fallida',sustituido:'Evidencia actualizada',aprobado:'Aprobado',rechazado:'Rechazado'}
+  abstencion:'Evidencia insuficiente',fallido:'Error al generar la propuesta',sustituido:'Evidencia actualizada',aprobado:'Propuesta aprobada',rechazado:'Propuesta rechazada'}
 const errorNames:Record<string,string>={proveedor_sin_configurar:'Revise la configuración de DeepSeek',
+  presupuesto_agotado:'Generación en espera por límite de presupuesto',
+  presupuesto_sin_configurar:'Configure el presupuesto para reanudar la generación',
   proveedor_no_disponible:'DeepSeek no está disponible',plazo_agotado:'La generación superó el plazo',
+  proveedor_timeout:'DeepSeek no respondió dentro del tiempo de espera',
+  respuesta_truncada:'DeepSeek alcanzó el límite de salida antes de completar la propuesta',
+  respuesta_vacia:'DeepSeek devolvió una respuesta vacía',
+  json_invalido:'DeepSeek devolvió JSON inválido',
+  estructura_invalida:'La propuesta no cumple la estructura requerida',
+  evento_fuera_del_plan:'Una actuación cita eventos que no figuran entre las citas del plan',
+  citas_invalidas:'La propuesta incluye citas o antecedentes fuera de la evidencia verificada',
+  respuesta_proveedor_invalida:'DeepSeek devolvió una respuesta incompatible',
+  respuesta_filtrada:'DeepSeek filtró la respuesta',
   respuesta_o_citas_invalidas:'La respuesta o sus citas no superaron la validación',
   contexto_demasiado_grande:'El contexto supera el límite de la propuesta',contexto_incompatible:'La evidencia guardada tiene un formato incompatible',
   evidencia_modificada:'La evidencia cambió'}
@@ -67,27 +84,34 @@ function DraftEditor({draft,version,plan,path,onSaved}:{draft:Draft;version:Vers
   const [proposal,setProposal]=useState(version.propuesta.plan!)
   const [decisions,setDecisions]=useState(version.decisiones)
   const [busy,setBusy]=useState(false),[error,setError]=useState('')
+  const canSelectPhase=(phase:Phase)=>plan.elegible||!!plan.fases_preliminares_aprobables?.includes(phase)
   function changeAction(key:string,changes:Partial<DraftAction>){
     setProposal(value=>({...value,acciones:value.acciones.map(item=>item.clave===key?{...item,...changes}:item)}))
+    if(changes.fase&&!canSelectPhase(changes.fase)&&decisions[key]?.estado==='elegible')
+      setChoice(key,{estado:'pendiente'})
   }
   function setChoice(key:string,changes:Partial<Choice>){
-    setDecisions(current=>({...current,[key]:{...(current[key]??{motivo:'',estado:'pendiente'}),...changes}}))
+    setDecisions(current=>{
+      const previous=current[key]??{motivo:'',estado:'pendiente'}
+      const choice={...previous,...changes}
+      if(changes.estado==='rechazada'&&previous.estado!=='rechazada')choice.motivo=''
+      return {...current,[key]:choice}
+    })
   }
   async function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setBusy(true);setError('')
-    const data=new FormData(event.currentTarget)
     try {
       await mutate(path,{revision_evaluacion:plan.revision_evaluacion_actual,revision_esperada:version.version,plan:proposal,
-        motivo:data.get('motivo'),decisiones:Object.fromEntries(Object.entries(decisions)
-          .filter(([key])=>proposal.acciones.some(item=>item.clave===key))
-          .map(([key,item])=>[key,{estado:item.estado,id_responsable:item.id_responsable||null,motivo:item.motivo||data.get('motivo')}]))},'PUT')
+        decisiones:Object.fromEntries(Object.entries(decisions)
+          .filter(([key,item])=>!item.id_accion&&proposal.acciones.some(action=>action.clave===key))
+          .map(([key,item])=>[key,{estado:item.estado,id_responsable:item.id_responsable||null,motivo:item.motivo?.trim()||undefined}]))},'PUT')
       onSaved()
     } catch(failure){setError((failure as Error).message)}
     finally{setBusy(false)}
   }
   return <form className="space-y-3" onSubmit={submit}>
     <div className="grid gap-2 sm:grid-cols-2">{Object.entries(planFields).map(([key,label])=><label key={key}>{label}
-      <textarea className={input} value={proposal[key as keyof typeof planFields]} required minLength={key==='titulo'?3:8}
+      <textarea className={input} value={analysisText(proposal[key as keyof typeof planFields])} required minLength={key==='titulo'?3:8}
         maxLength={key==='titulo'?200:2000} onChange={e=>setProposal({...proposal,[key]:e.target.value})}/></label>)}</div>
     <label>Prioridad del plan<select className={input} value={proposal.prioridad}
       onChange={e=>setProposal({...proposal,prioridad:e.target.value as Priority})}>{Object.entries(priorities).map(([key,label])=>
@@ -95,10 +119,10 @@ function DraftEditor({draft,version,plan,path,onSaved}:{draft:Draft;version:Vers
     <label>Eventos del plan<input className={input} defaultValue={proposal.eventos.join(', ')} required
       onChange={e=>setProposal({...proposal,eventos:eventsFrom(e.target.value)})}/></label>
     {proposal.acciones.map((action,index)=><details key={action.clave} open className="border line rounded p-2">
-      <summary>{action.clave} · {action.medida||'Nueva actuación'}</summary>
+      <summary>{action.clave} · {analysisText(action.medida)||'Nueva actuación'}</summary>
       <fieldset disabled={!!decisions[action.clave]?.id_accion} className="space-y-2 py-2">
         {Object.entries(actionFields).map(([key,label])=><label className="block" key={key}>{label}
-          <textarea className={input} value={action[key as keyof typeof actionFields]} required minLength={key==='medida'?3:8}
+          <textarea className={input} value={analysisText(action[key as keyof typeof actionFields])} required minLength={key==='medida'?3:8}
             maxLength={key==='medida'?200:2000} onChange={e=>changeAction(action.clave,{[key]:e.target.value})}/></label>)}
         <div className="grid gap-2 sm:grid-cols-3">
           <label>Fase<select className={input} value={action.fase} onChange={e=>changeAction(action.clave,{fase:e.target.value as Phase})}>
@@ -115,12 +139,19 @@ function DraftEditor({draft,version,plan,path,onSaved}:{draft:Draft;version:Vers
           <label>Técnicas MITRE<input className={input} defaultValue={action.mitre.join(', ')}
             onChange={e=>changeAction(action.clave,{mitre:eventsFrom(e.target.value)})}/></label>
         </div>
+        {!!draft.antecedentes?.length&&<label>Salvaguarda de origen<select className={input} value={action.antecedente??''}
+          onChange={e=>changeAction(action.clave,{antecedente:e.target.value||null})}>
+          <option value="">Sin vínculo</option>
+          {draft.antecedentes.map(item=><option key={item.id} value={item.id} disabled={
+            !item.eventos.every(id=>action.eventos.includes(id))||proposal.acciones.some(other=>other.clave!==action.clave&&other.antecedente===item.id)
+          }>{analysisText(item.medida)} · {item.eventos.join(', ')}</option>)}
+        </select></label>}
         {index>0&&<label>Dependencias<select multiple className={input} value={action.dependencias}
           onChange={e=>changeAction(action.clave,{dependencias:Array.from(e.currentTarget.selectedOptions,item=>item.value)})}>
-          {proposal.acciones.slice(0,index).map(item=><option value={item.clave} key={item.clave}>{item.clave} · {item.medida}</option>)}</select></label>}
+          {proposal.acciones.slice(0,index).map(item=><option value={item.clave} key={item.clave}>{item.clave} · {analysisText(item.medida)}</option>)}</select></label>}
         <label>Decisión<select className={input} value={decisions[action.clave]?.estado??'pendiente'}
           onChange={e=>setChoice(action.clave,{estado:e.target.value as Choice['estado']})}>
-          <option value="pendiente">Pendiente</option>{plan.elegible&&<option value="elegible">Preseleccionar para aprobación</option>}
+          <option value="pendiente">Pendiente</option>{canSelectPhase(action.fase)&&<option value="elegible">Preseleccionar para aprobación</option>}
           <option value="rechazada">Rechazar acción</option></select></label>
         <label>Responsable<select className={input} value={decisions[action.clave]?.id_responsable??''}
           onChange={e=>setChoice(action.clave,{id_responsable:e.target.value||null})}>
@@ -128,7 +159,7 @@ function DraftEditor({draft,version,plan,path,onSaved}:{draft:Draft;version:Vers
           {draft.responsables?.map(person=><option key={person.id_usuario} value={person.id_usuario}>
             {person.nombre_usuario} · {person.rol} · {person.carga} asignadas, {person.en_curso} en curso</option>)}</select></label>
         {decisions[action.clave]?.estado==='rechazada'&&<label>Motivo de rechazo<input className={input} minLength={8} required
-          value={decisions[action.clave]?.motivo??''} onChange={e=>setChoice(action.clave,{motivo:e.target.value})}/></label>}
+          value={analysisText(decisions[action.clave]?.motivo??'')} onChange={e=>setChoice(action.clave,{motivo:e.target.value})}/></label>}
         {proposal.acciones.length>1&&<button type="button" className="btn-secondary" onClick={()=>setProposal(value=>({...value,
           acciones:value.acciones.filter(item=>item.clave!==action.clave).map(item=>({...item,dependencias:item.dependencias.filter(key=>key!==action.clave)}))
         }))}>Retirar acción</button>}
@@ -136,8 +167,7 @@ function DraftEditor({draft,version,plan,path,onSaved}:{draft:Draft;version:Vers
     </details>)}
     {proposal.acciones.length<8&&<button type="button" className="btn-secondary"
       onClick={()=>setProposal({...proposal,acciones:[...proposal.acciones,emptyAction(proposal)]})}>Agregar acción</button>}
-    <label className="block">Motivo de la revisión<textarea name="motivo" className={input} required minLength={8} maxLength={2000}/></label>
-    {error&&<p role="alert">{error}</p>}<button className="btn" disabled={busy}>Guardar revisión</button>
+    {error&&<p role="alert">{error}</p>}<button className="btn" disabled={busy}>Guardar cambios</button>
   </form>
 }
 
@@ -145,70 +175,106 @@ export function DraftPanel({path,plan,admin,onChanged}:{path:string;plan:Plan;ad
   const [items,setItems]=useState<Draft[]>([]),[enabled,setEnabled]=useState(false),[picked,setPicked]=useState('')
   const [detail,setDetail]=useState<Draft>(),[selectedVersion,setVersion]=useState(0)
   const [edit,setEdit]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[refresh,reload]=useState(0)
+  const [reasonOperation,setReasonOperation]=useState<ReasonOperation>()
+  const submitting=useRef(false)
+  const [listError,setListError]=useState('')
+  const [detailError,setDetailError]=useState<{id:string;message:string}>()
   const endpoint=path+'/borradores', id=picked||items[0]?.id_borrador
   useMonitorQuery(async signal=>{
     try {
       const list=await api<{items:Draft[];generacion_habilitada:boolean}>(endpoint,{signal})
-      if(!signal.aborted){setItems(list.items);setEnabled(list.generacion_habilitada)}
-    }catch(failure){if(!signal.aborted)setError((failure as Error).message);throw failure}
+      if(!signal.aborted){setItems(list.items);setEnabled(list.generacion_habilitada);setListError('')}
+    }catch(failure){if(!signal.aborted)setListError((failure as Error).message);throw failure}
   },5000,[endpoint,refresh],DOMAIN)
   useMonitorQuery(async signal=>{
     if(!id)return
-    const result=await api<Draft>(endpoint+'/'+id,{signal})
-    if(!signal.aborted)setDetail(result)
+    try {
+      const result=await api<Draft>(endpoint+'/'+id,{signal})
+      if(!signal.aborted){setDetail(result);setDetailError(undefined)}
+    }catch(failure){if(!signal.aborted)setDetailError({id,message:(failure as Error).message});throw failure}
   },5000,[endpoint,id,refresh],DOMAIN)
   const draft=detail?.id_borrador===id?detail:items.find(item=>item.id_borrador===id)
   const version=draft?.versiones.find(item=>item.version===selectedVersion)??draft?.versiones[0]
   const proposal=version?.propuesta.plan
   const canEdit=admin&&draft?.estado==='disponible'&&draft.vigente&&version?.version===draft.versiones[0]?.version
-  function changed(){setEdit(false);setVersion(0);reload(value=>value+1);onChanged()}
-  async function operate(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();setBusy(true);setError('')
-    const data=new FormData(event.currentTarget), operation=(event.nativeEvent as SubmitEvent).submitter?.getAttribute('value')
+  const canApproveScope=plan.elegible||!!plan.fases_preliminares_aprobables?.length
+  const approvable=canEdit&&canApproveScope&&!plan.desactualizada?proposal?.acciones.filter(action=>
+    draft.acciones_aprobables?.includes(action.clave)??(
+      plan.elegible&&version?.decisiones[action.clave]?.estado!=='rechazada'&&!version?.decisiones[action.clave]?.id_accion
+    )):undefined
+  const canApprove=!!approvable?.length
+  const canRequest=enabled&&!items.some(item=>['pendiente','en_proceso'].includes(item.estado))
+  const reasonVisible=reasonOperation==='rechazar'?canEdit:reasonOperation==='otra'&&canRequest
+  function changed(){setEdit(false);setReasonOperation(undefined);setVersion(0);setError('');reload(value=>value+1);onChanged()}
+  function chooseReason(operation:ReasonOperation){
+    setReasonOperation(current=>current===operation?undefined:operation);setError('')
+  }
+  async function operate(event:FormEvent<HTMLFormElement>,operation:ReasonOperation|'aprobar'){
+    event.preventDefault()
+    if(submitting.current)return
+    const data=new FormData(event.currentTarget)
+    submitting.current=true;setBusy(true);setError('')
     try {
       if(operation==='otra'){
         const job=await mutate<{id_borrador:string}>(endpoint,{motivo:data.get('motivo')})
         setPicked(job.id_borrador)
       }else if(version&&draft){
         const chosen=data.getAll('accion')
-        if(operation==='aprobar'&&!chosen.length)throw new Error('Seleccione al menos una acción elegible.')
-        await mutate(endpoint+'/'+draft.id_borrador+'/'+operation,{motivo:data.get('motivo'),
+        if(operation==='aprobar'){
+          setReasonOperation(undefined)
+          if(!chosen.length)throw new Error('Seleccione al menos una acción elegible.')
+        }
+        await mutate(endpoint+'/'+draft.id_borrador+'/'+operation,{
           revision_evaluacion:plan.revision_evaluacion_actual,revision_esperada:version.version,
-          ...(operation==='aprobar'?{acciones:chosen}:{})})
+          ...(operation==='aprobar'?{acciones:chosen}:{motivo:data.get('motivo')})})
       }
       changed()
-    }catch(failure){setError((failure as Error).message)}finally{setBusy(false)}
+    }catch(failure){setError((failure as Error).message)}finally{submitting.current=false;setBusy(false)}
   }
-  return <section className="panel p-4 space-y-3"><h2 className="font-semibold">Borradores de respuesta</h2>
+  return <section className="panel p-4 space-y-3"><h2 className="font-semibold">Propuestas de respuesta</h2>
+    {listError&&<p role="alert">{listError}</p>}
+    {detailError&&detailError.id===id&&<p role="alert">{detailError.message}</p>}
     {error&&<p role="alert">{error}</p>}
-    {!items.length&&<p className="muted">{enabled?'Sin borradores registrados.':'Generación automática deshabilitada.'}</p>}
+    {!items.length&&<p className="muted">{enabled?'Sin propuestas registradas.':'Generación automática deshabilitada.'}</p>}
     {!!items.length&&<div className="flex flex-wrap gap-3"><label>Propuesta<select className={input} value={id} onChange={e=>{
-      setPicked(e.target.value);setVersion(0);setEdit(false)
+      setPicked(e.target.value);setVersion(0);setEdit(false);setReasonOperation(undefined);setError('');setDetailError(undefined)
     }}>{items.map(item=><option value={item.id_borrador} key={item.id_borrador}>
-      {dateTime(item.creado_en)} · {stateNames[item.estado]}{item.historico?' · Histórica':''}</option>)}</select></label>
+      {dateTime(item.creado_en)} · {stateNames[item.estado]}{item.historico?' · Propuesta histórica':''}</option>)}</select></label>
       {!!draft?.versiones.length&&<label>Versión<select className={input} value={version?.version} onChange={e=>{
-        setVersion(Number(e.target.value));setEdit(false)
+        setVersion(Number(e.target.value));setEdit(false);setReasonOperation(undefined)
       }}>{draft.versiones.map(item=><option value={item.version} key={item.version}>Versión {item.version}</option>)}</select></label>}</div>}
-    {draft&&<p>{stateNames[draft.estado]}{!draft.vigente&&' · Evidencia desactualizada'}</p>}
+    {draft&&<p>{canApprove?'Disponible para aprobación':stateNames[draft.estado]}{!draft.vigente&&' · Evidencia desactualizada'}</p>}
     {draft?.error_codigo&&<p className="muted">{errorNames[draft.error_codigo]??'No se completó la generación'}</p>}
-    {version&&<p className="muted">{dateTime(version.creado_en)} · {version.motivo}</p>}
-    {version?.propuesta.abstencion&&<p>{version.propuesta.abstencion}</p>}
-    {proposal&&version&&<ProposalView proposal={proposal} version={version} plan={plan}/>}
-    {canEdit&&<button className="btn-secondary" onClick={()=>setEdit(!edit)}>{edit?'Cerrar edición':'Editar borrador y responsables'}</button>}
+    {version&&<p className="muted">Versión {version.version} · {dateTime(version.creado_en)}
+      {version.actor&&' · '+version.actor} · {analysisText(version.motivo)}</p>}
+    {proposal&&draft?.estado==='disponible'&&/comandos ejecutados|actividad se limita al honeypot|confirmar que no hubo propagación/i.test(JSON.stringify(proposal))&&
+      <p role="note">Antes de aprobar, compruebe si las citas acreditan la ejecución de los comandos o el alcance fuera del sistema monitoreado.</p>}
+    {version?.propuesta.abstencion&&<p>{analysisText(version.propuesta.abstencion)}</p>}
+    {proposal&&version&&<ProposalView proposal={analysisPresentation(proposal)} version={version} plan={plan}/>}
+    {canEdit&&<button className="btn-secondary" onClick={()=>{setEdit(!edit);setReasonOperation(undefined)}}>{edit?'Cerrar edición':'Editar propuesta y responsables'}</button>}
     {canEdit&&edit&&draft&&version&&<DraftEditor key={id+':'+version.version} draft={draft} version={version} path={endpoint+'/'+id}
       plan={plan} onSaved={changed}/>}
-    {admin&&!edit&&(enabled||canEdit)&&<form className="space-y-3 border-t line pt-3" onSubmit={operate}>
-      {canEdit&&plan.elegible&&proposal&&<fieldset><legend>Acciones para aprobación</legend>
-        {proposal.acciones.filter(action=>version?.decisiones[action.clave]?.estado!=='rechazada'&&
-          !version?.decisiones[action.clave]?.id_accion).map(action=><label className="block" key={action.clave}>
-          <input name="accion" type="checkbox" value={action.clave} defaultChecked/> {action.clave} · {action.medida}
+    {admin&&!edit&&(enabled||canEdit)&&<div className="space-y-3 border-t line pt-3">
+      {canApprove&&<form className="space-y-3" key={id+':'+version?.version} onSubmit={event=>void operate(event,'aprobar')}>
+        <fieldset disabled={busy}><legend>{plan.investigacion_preliminar?'Actuaciones de investigación preliminar':'Acciones para aprobación'}</legend>
+        {approvable?.map(action=><label className="block" key={action.clave}>
+          <input name="accion" type="checkbox" value={action.clave} defaultChecked/> {action.clave} · {analysisText(action.medida)}
           {version?.decisiones[action.clave]?.id_responsable?' · Responsable revisado':draft?.sugerencias?.[action.clave]?
-            ' · '+draft.sugerencias[action.clave]?.nombre_usuario:' · Pendiente de asignación'}</label>)}</fieldset>}
-      {canEdit&&plan.elegible&&draft?.wip_disponible===false&&<p className="muted">WIP completo. El inicio queda sujeto a capacidad.</p>}
-      <label className="block">Motivo<textarea className={input} required name="motivo" minLength={8} maxLength={2000}/></label>
-      <div className="flex flex-wrap gap-2">{canEdit&&plan.elegible&&<button className="btn" value="aprobar" disabled={busy}>Aprobar selección</button>}
-        {canEdit&&<button className="btn-secondary" value="rechazar" disabled={busy}>Rechazar borrador</button>}
-        {enabled&&<button className="btn-secondary" value="otra" disabled={busy||items.some(item=>['pendiente','en_proceso'].includes(item.estado))}>Solicitar nueva propuesta</button>}</div>
-    </form>}
+            ' · '+draft.sugerencias[action.clave]?.nombre_usuario:' · Pendiente de asignación'}</label>)}</fieldset>
+        {draft?.wip_disponible===false&&<p className="muted">WIP completo. El inicio queda sujeto a capacidad.</p>}
+        <button className="btn" disabled={busy}>Aprobar selección</button>
+      </form>}
+      <div className="flex flex-wrap gap-2">
+        {canEdit&&<button type="button" className="btn-secondary" disabled={busy}
+          aria-expanded={reasonOperation==='rechazar'} onClick={()=>chooseReason('rechazar')}>Rechazar propuesta</button>}
+        {enabled&&<button type="button" className="btn-secondary" disabled={busy||!canRequest}
+          aria-expanded={reasonOperation==='otra'&&canRequest} onClick={()=>chooseReason('otra')}>Solicitar nueva propuesta</button>}
+      </div>
+      {reasonOperation&&reasonVisible&&<form key={reasonOperation} className="space-y-3" onSubmit={event=>void operate(event,reasonOperation)}>
+        <label className="block">Motivo<textarea className={input} required name="motivo" minLength={8} maxLength={2000}/></label>
+        <div className="flex flex-wrap gap-2"><button className="btn" disabled={busy}>{reasonOperations[reasonOperation]}</button>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={()=>setReasonOperation(undefined)}>Cancelar</button></div>
+      </form>}
+    </div>}
   </section>
 }

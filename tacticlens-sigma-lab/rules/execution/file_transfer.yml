@@ -10,8 +10,10 @@ logsource:
 detection:
   selection:
     eventid: cowrie.command.input
-    input|re: (^|[;|&]\s*|\s)(wget|curl|scp|sftp)\s
-  condition: selection
+    input|re: (^|[;|&]\s*)(wget|curl|scp|sftp)\s
+  filter_documentation:
+    input|re: ^(wget|curl|scp|sftp)\s+(-h|--help|-V|--version)\s*$
+  condition: selection and not filter_documentation
 falsepositives:
 - Authorized laboratory activity; administrative commands; quoted text.
 level: high

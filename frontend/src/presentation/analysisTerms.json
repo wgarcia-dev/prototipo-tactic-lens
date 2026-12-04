@@ -1,0 +1,13 @@
+[
+  ["\\b(?:sistemas|entornos)\\s+se[ñn]uelos?(?:\\s+cowrie)?\\b", "sistemas monitoreados"],
+  ["\\b(?:sistema|entorno)\\s+se[ñn]uelos?(?:\\s+cowrie)?\\b", "sistema monitoreado"],
+  ["\\bservidores\\s+se[ñn]uelos?(?:\\s+cowrie)?\\b", "servidores monitoreados"],
+  ["\\bservidor\\s+se[ñn]uelos?(?:\\s+cowrie)?\\b", "servidor monitoreado"],
+  ["\\bactivos\\s+se[ñn]uelos?(?:\\s+cowrie)?\\b", "activos monitoreados"],
+  ["\\bactivo\\s+se[ñn]uelos?(?:\\s+cowrie)?\\b", "activo monitoreado"],
+  ["\\binfraestructuras\\s+se[ñn]uelos?(?:\\s+cowrie)?\\b", "infraestructuras monitoreadas"],
+  ["\\binfraestructura\\s+se[ñn]uelos?(?:\\s+cowrie)?\\b", "infraestructura monitoreada"],
+  ["\\b(?:honeypots|se[ñn]uelos)(?:\\s+cowrie)?\\b", "sistemas monitoreados"],
+  ["\\b(?:honeypot|se[ñn]uelo)(?:\\s+cowrie)?\\b", "sistema monitoreado"],
+  ["\\bafectación sin acreditar\\b", "alcance pendiente de corroboración"]
+]

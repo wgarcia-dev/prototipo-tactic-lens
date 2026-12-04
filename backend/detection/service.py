@@ -284,6 +284,7 @@ def tick(app, compiled, policy):
                 actualizado_en=func.clock_timestamp(),
             )
         )
+        notify_change(conn, sensors, "sigma")
         return True
 
 
@@ -307,9 +308,7 @@ def configured_policy():
     )
 
 
-def prepare(app):
-    from backend.api import sensor_ids
-
+def configured_rules(sensors):
     policy = configured_policy()
     compiled = compile_rules()
     if path := os.getenv(
@@ -323,11 +322,19 @@ def prepare(app):
             raise ValueError("Sigma hash catalog must be a list")
         enrich_hashes([], compiled.catalog)
     compiled.version = digest(
-        [compiled.version, policy.version, compiled.catalog, sorted(map(str, sensor_ids()))]
+        [compiled.version, policy.version, compiled.catalog, sorted(map(str, sensors))]
     )
     if compiled.catalog:
         compiled.sources.append({"kind": "verified_hash_catalog", "entries": compiled.catalog})
+    return compiled, policy
+
+
+def prepare(app):
+    from backend.api import sensor_ids
+
+    sensors = sensor_ids()
+    compiled, policy = configured_rules(sensors)
     with app.state.engine.begin() as conn:
-        initialize(conn, app.state.tables, sensor_ids(), compiled)
+        initialize(conn, app.state.tables, sensors, compiled)
     app.state.sigma_rules = compiled
     return compiled, policy

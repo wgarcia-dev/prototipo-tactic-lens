@@ -11,6 +11,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
+from backend.analysis.presentation import report_presentation
+
 INK = "#172A40"
 MUTED = "#485C70"
 RULE = "#D9D9D9"
@@ -42,7 +44,7 @@ def render_pdf(report):
     renderer = (Path(__file__).resolve().parents[1] / "report_renderer") / "render.mjs"
     result = subprocess.run(
         ["node", str(renderer)],
-        input=json.dumps(report).encode(),
+        input=json.dumps(report_presentation(report)).encode(),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=True,
@@ -59,6 +61,7 @@ def word_property(parent, name, value):
 
 
 def render_docx(report):
+    report = report_presentation(report)
     doc = Document()
     doc.core_properties.title = report["title"]
     doc.core_properties.author = "TacticLens"

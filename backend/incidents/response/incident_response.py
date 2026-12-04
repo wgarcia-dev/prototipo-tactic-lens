@@ -10,12 +10,14 @@ from pydantic import ValidationError
 from sqlalchemy import func, null, select
 
 from backend.auth.store import approved, audit, identity, session
+from backend.incidents.response.action_access import action_provenance, action_visibility, notify_response
+from backend.incidents.response.action_execution import verification_evidence
 from backend.incidents.response.incident_response_models import Evaluation
 from backend.incidents.incident_notices import response_notice
-from backend.live.realtime import notify_change
 from backend.sensitive import session_redactors
 
 TERMINAL = ("verificada", "rechazada", "cancelada")
+PRELIMINARY_PHASES = ("investigacion", "verificacion")
 TRANSITIONS = {
     "aprobar": (("propuesta",), "aprobada"),
     "rechazar": (("propuesta",), "rechazada"),
@@ -28,10 +30,11 @@ TRANSITIONS = {
 
 
 def evaluation_for_response(conn, actor, id_incidente, revision=None, *, lock=False):
+    module = "backend.incidents.incidents"
     try:
-        service = import_module(".incidents", package=__package__)
+        service = import_module(module)
     except ModuleNotFoundError as exc:
-        if exc.name != f"{__package__}.incidents":
+        if exc.name != module:
             raise
         service = None
     lookup = getattr(service, "get_incident_for_response", None)
@@ -132,7 +135,29 @@ class ResponseContext:
             and bool(self.evaluation.evidencias)
         )
 
+    @property
+    def preliminary_plan(self):
+        return bool(self.plan and (self.plan.get("detalle_plan") or {}).get("investigacion_preliminar"))
+
+    @property
+    def preliminary_eligible(self):
+        return (
+            self.evaluation.decision == "actividad_sospechosa"
+            and self.evaluation.evidencia_verificable
+            and bool(self.evaluation.evidencias)
+            and (self.plan is None or self.preliminary_plan)
+        )
+
+    def phase_allowed(self, phase):
+        return self.eligible or (self.preliminary_eligible and phase in PRELIMINARY_PHASES)
+
+    def restricted_action(self, phase):
+        return (
+            self.preliminary_plan or self.evaluation.decision == "actividad_sospechosa"
+        ) and not (self.preliminary_plan and self.preliminary_eligible and phase in PRELIMINARY_PHASES)
+
     def header(self):
+        current_scope = self.preliminary_eligible if self.preliminary_plan else self.eligible
         return {
             "id_incidente": self.id_incidente,
             "id_respuesta": self.plan.id_respuesta if self.plan else None,
@@ -141,7 +166,7 @@ class ResponseContext:
             "revision_plan": self.plan.revision_plan if self.plan else None,
             "revision_evaluacion_actual": self.revision,
             "desactualizada": bool(
-                self.plan and (self.plan.revision_plan != self.revision or not self.eligible)
+                self.plan and (self.plan.revision_plan != self.revision or not current_scope)
             ),
         }
 
@@ -168,6 +193,10 @@ class ResponseContext:
                 "automatizacion_disponible": "incidente_borrador" in self.tables,
                 "progreso": response_progress(self),
                 "elegible": self.eligible,
+                "investigacion_preliminar": self.preliminary_plan or (
+                    self.plan is None and self.preliminary_eligible
+                ),
+                "fases_preliminares_aprobables": PRELIMINARY_PHASES if self.preliminary_eligible else (),
                 "evaluacion": self.evaluation.model_dump(mode="json"),
             }
         )
@@ -184,22 +213,21 @@ class ResponseContext:
             detail["revision_accion"] = action.revision_accion
         raise HTTPException(409, detail)
 
-    def check(self, body, action=None, *, current=True, allow_stale_plan=False):
+    def check(self, body, action=None, *, current=True, allow_stale_plan=False, allow_preliminary=False):
         self.has_plan()
         revision = action.revision_accion if action else self.plan.revision_respuesta
         if body.revision_evaluacion != self.revision or body.revision_esperada != revision:
             self.conflict("La revisión cambió. Actualice antes de guardar.", action)
-        if current and (
-            not self.eligible or (not allow_stale_plan and self.plan.revision_plan != self.revision)
-        ):
-            self.conflict("Se requiere una evaluación confirmada y un plan actualizado.", action)
+        eligible = self.eligible or (allow_preliminary and self.preliminary_eligible)
+        if current and (not eligible or (not allow_stale_plan and self.plan.revision_plan != self.revision)):
+            self.conflict("Se requiere una evaluación que autorice la operación y un plan actualizado.", action)
 
-    def citations(self, event_ids, evaluation=None):
-        if not event_ids:
-            return []
+    def eligible_citations(self, event_ids, evaluation=None):
         evaluation = evaluation or self.evaluation
         wanted = set(event_ids)
         candidates = {c.id_evento: c for c in evaluation.evidencias if c.id_evento in wanted}
+        if not candidates:
+            return {}
         event, analysis = (self.tables[name] for name in ("evento", "analisis_llm"))
         stored = dict(
             self.conn.execute(
@@ -220,13 +248,16 @@ class ResponseContext:
             if bindings
             else {}
         )
-        if candidates.keys() != wanted or any(
-            c.id_sesion not in self.session_ids
-            or c.id_sesion not in evaluation.alcance.sesiones
-            or stored.get(int(c.id_evento)) != c.id_sesion
-            or (c.id_analisis is not None and histories.get(c.id_analisis) != c.id_sesion)
-            for c in candidates.values()
-        ):
+        scope = self.session_ids.intersection(evaluation.alcance.sesiones)
+        return {key: citation for key, citation in candidates.items()
+                if citation.id_sesion in scope and stored.get(int(key)) == citation.id_sesion
+                and (citation.id_analisis is None or histories.get(citation.id_analisis) == citation.id_sesion)}
+
+    def citations(self, event_ids, evaluation=None):
+        if not event_ids:
+            return []
+        candidates = self.eligible_citations(event_ids, evaluation)
+        if candidates.keys() != set(event_ids):
             raise HTTPException(422, "Las citas deben pertenecer a la evaluación y a su sesión")
         return [candidates[key] for key in dict.fromkeys(event_ids)]
 
@@ -247,7 +278,7 @@ class ResponseContext:
             .one()
         )
 
-    def record(self, operation, reason, detail=None, action_id=None, *, advance=True):
+    def record(self, operation, reason, detail=None, action_id=None, *, advance=True, former=None):
         if advance:
             self.change_plan()
         history = self.tables["incidente_respuesta_historial"]
@@ -272,7 +303,15 @@ class ResponseContext:
             reason=str(action_id or self.id_incidente),
             revision=self.plan.revision_respuesta,
         )
-        notify_change(self.conn, self.sensors, "respuesta_incidentes")
+        notify_response(self.conn, self.tables, self.sensors, self.id_incidente,
+                        action_id=action_id, former=former)
+
+    def visible_action_ids(self):
+        actions = self.tables["incidente_accion"]
+        return select(actions.c.id_accion).where(
+            actions.c.id_respuesta == self.plan.id_respuesta,
+            *action_visibility(actions, self.actor),
+        )
 
     def action(self, action_id):
         self.has_plan()
@@ -282,6 +321,7 @@ class ResponseContext:
                 select(actions).where(
                     actions.c.id_respuesta == self.plan.id_respuesta,
                     actions.c.id_accion == action_id,
+                    *action_visibility(actions, self.actor),
                 )
             )
             .mappings()
@@ -290,6 +330,17 @@ class ResponseContext:
         if row is None:
             raise HTTPException(404, "Acción no encontrada")
         return row
+
+    def dependencies_verified(self, row):
+        predecessors = {UUID(value) for value in (row.procedencia or {}).get("dependencias", [])}
+        if not predecessors:
+            return True
+        actions = self.tables["incidente_accion"]
+        verified = self.conn.scalars(select(actions.c.id_accion).where(
+            actions.c.id_respuesta == self.plan.id_respuesta,
+            actions.c.id_accion.in_(predecessors), actions.c.estado == "verificada",
+        ))
+        return set(verified) == predecessors
 
     def add_evidence(self, action_id, kind, citations, reference=None):
         evidence = self.tables["incidente_accion_evidencia"]
@@ -336,21 +387,26 @@ def plan_fields(ctx, body):
     }
 
 
-def open_plan(ctx, body):
+def open_plan(ctx, body, *, preliminary=False):
     require_admin(ctx.actor)
-    if ctx.plan or not ctx.eligible or body.revision_evaluacion != ctx.revision:
+    eligible = ctx.preliminary_eligible if preliminary else ctx.eligible
+    if ctx.plan or not eligible or body.revision_evaluacion != ctx.revision:
         ctx.conflict("La respuesta ya existe o la evaluación no es elegible.")
     plan = ctx.tables["incidente_respuesta"]
+    fields = plan_fields(ctx, body)
+    if preliminary:
+        fields["detalle_plan"] = {"investigacion_preliminar": True}
     ctx.plan = (
         ctx.conn.execute(
             plan.insert()
-            .values(id_incidente=ctx.id_incidente, **plan_fields(ctx, body))
+            .values(id_incidente=ctx.id_incidente, **fields)
             .returning(plan)
         )
         .mappings()
         .one()
     )
-    ctx.record("apertura", "Apertura del plan de respuesta", advance=False)
+    reason = "Apertura de la investigación preliminar" if preliminary else "Apertura del plan de respuesta"
+    ctx.record("apertura", reason, advance=False)
     return ctx.view()
 
 
@@ -374,13 +430,14 @@ def response_progress(ctx):
     due = (action.c.vence_en < today_local()) & action.c.estado.in_(("aprobada", "en_curso"))
     rows = ctx.conn.execute(
         select(action.c.estado, func.count(), func.count().filter(due))
-        .where(action.c.id_respuesta == ctx.plan.id_respuesta)
+        .where(action.c.id_respuesta == ctx.plan.id_respuesta, *action_visibility(action, ctx.actor))
         .group_by(action.c.estado)
     ).all()
     counts = {state: count for state, count, _ in rows}
     total = sum(counts.values())
     finished = sum(counts.get(state, 0) for state in TERMINAL)
-    current = ctx.eligible and not ctx.header()["desactualizada"]
+    current = (ctx.actor["rol"] == "administrador" and ctx.eligible and not ctx.preliminary_plan
+               and not ctx.header()["desactualizada"])
     return {
         "total": total,
         "estados": counts,
@@ -392,9 +449,25 @@ def response_progress(ctx):
     }
 
 
+def legacy_provenance(conn, tables, identifier: UUID) -> dict:
+    safeguards = tables["salvaguarda"]
+    source = conn.execute(
+        select(safeguards.c.estado, safeguards.c.id_responsable)
+        .where(safeguards.c.id_salvaguarda == identifier)
+    ).one_or_none()
+    if source is None:
+        raise HTTPException(422, "La salvaguarda histórica ya no está disponible")
+    return {
+        "estado_anterior": source.estado,
+        "responsable_anterior": str(source.id_responsable) if source.id_responsable else None,
+    }
+
+
 def add_action(
     ctx, proposal, reason, *, origin="manual", key=None, provenance=None, reference=None
 ):
+    if ctx.preliminary_plan and not (ctx.preliminary_eligible and proposal.fase in PRELIMINARY_PHASES):
+        ctx.conflict("La investigación preliminar solo admite actuaciones de investigación y verificación")
     citations = ctx.citations(proposal.eventos)
     if not citations and not reference:
         raise HTTPException(422, "Documente al menos una cita o una referencia verificable")
@@ -488,12 +561,17 @@ def action_transition(ctx, row, body):
         require_admin(ctx.actor)
     elif ctx.actor["rol"] != "administrador" and row.id_responsable != ctx.actor_id:
         raise HTTPException(403, "Solo el responsable puede documentar la ejecución")
-    ctx.check(body, row, current=operation not in {"avanzar", "ejecutar", "cancelar"})
+    if operation != "cancelar" and ctx.restricted_action(row.fase):
+        ctx.conflict("La evaluación vigente no autoriza esta fase de actuación", row)
+    require_current = operation != "cancelar" and (
+        ctx.preliminary_plan or operation not in {"avanzar", "ejecutar"}
+    )
+    ctx.check(body, row, current=require_current, allow_preliminary=ctx.preliminary_plan)
     active_plan(ctx)
     if row.estado in TERMINAL:
         ctx.conflict("La acción ya está finalizada", row)
     if (
-        operation not in {"avanzar", "ejecutar", "cancelar"}
+        require_current
         and row.revision_validada != ctx.revision
     ):
         ctx.conflict("Ratifica la acción en el plan actualizado", row)
@@ -508,52 +586,59 @@ def action_transition(ctx, row, body):
         if prior == "ejecutada":
             ctx.conflict("La acción está pendiente de verificación", row)
         eligible_assignee(ctx.conn, ctx.request, body.id_responsable)
+        if row.id_responsable and row.id_responsable != body.id_responsable and not body.motivo:
+            raise HTTPException(422, "Indique la justificación de la reasignación")
         values.update(id_responsable=body.id_responsable, vence_en=body.vence_en)
     if operation == "avanzar" and prior != "en_curso":
         ctx.conflict("La acción debe estar en curso", row)
-    if operation in {"ejecutar", "verificar", "devolver"} and (
-        not body.resultado or not (body.referencia or body.eventos)
-    ):
-        raise HTTPException(422, "Indique el resultado y su evidencia verificable")
-    if operation == "cancelar" and prior in {"en_curso", "ejecutada"} and not body.resultado:
-        raise HTTPException(422, "Documente las actuaciones realizadas antes de cancelar")
     if operation == "iniciar":
         eligible_assignee(ctx.conn, ctx.request, row.id_responsable)
-        related = (row.procedencia or {}).get("dependencias", [])
-        if any(ctx.action(UUID(value)).estado != "verificada" for value in related):
+        if not ctx.dependencies_verified(row):
             ctx.conflict("Verifique las acciones predecesoras antes de iniciar", row)
         if not wip_available(ctx.conn, ctx.tables):
             ctx.conflict("Se alcanzó el límite WIP", row)
     citations = ctx.citations(body.eventos)
+    reference = body.referencia
+    verification = {}
+    if operation == "verificar":
+        citations, reference, trace = verification_evidence(ctx, row.id_accion, citations, reference)
+        verification["ejecucion_verificada"] = trace
     kind = {
         "ejecutar": "ejecucion",
         "verificar": "verificacion",
         "devolver": "verificacion",
         "cancelar": "cancelacion",
     }.get(operation, "avance")
-    ctx.add_evidence(row.id_accion, kind, citations, body.referencia)
+    ctx.add_evidence(row.id_accion, kind, citations, reference)
     updated = update_action(ctx, row, **values)
     ctx.record(
         operation,
-        body.motivo,
+        body.motivo or {
+            "iniciar": "Inicio de actuación", "avanzar": "Avance registrado",
+            "ejecutar": "Ejecución documentada", "verificar": "Verificación registrada",
+            "aprobar": "Actuación aprobada",
+            "asignar": "Asignación actualizada",
+        }.get(operation),
         {
             "estado_anterior": prior,
             "estado": updated.estado,
             "resultado": body.resultado,
-            "eventos": body.eventos,
-            "referencia": body.referencia,
+            "eventos": [citation.id_evento for citation in citations] if verification else body.eventos,
+            "referencia": reference,
             "responsable_anterior": str(row.id_responsable) if row.id_responsable else None,
             "responsable": str(updated.id_responsable) if updated.id_responsable else None,
+            **verification,
         },
         updated.id_accion,
+        former=row.id_responsable if operation == "asignar" else None,
     )
     response_notice(ctx, operation, updated, row)
-    return ctx.safe(dict(updated))
+    return ctx.safe({**updated, "procedencia": action_provenance(updated, ctx.actor)})
 
 
 def review_plan(ctx, body):
     require_admin(ctx.actor)
-    ctx.check(body, allow_stale_plan=True)
+    ctx.check(body, allow_stale_plan=True, allow_preliminary=ctx.preliminary_plan)
     active_plan(ctx)
     actions, evidence = (
         ctx.tables[name] for name in ("incidente_accion", "incidente_accion_evidencia")
@@ -570,13 +655,20 @@ def review_plan(ctx, body):
     if carry & cancel or carry | cancel != pending.keys():
         raise HTTPException(422, "Decida la ratificación o cancelación de cada acción pendiente")
     previous = ctx.plan
-    ctx.change_plan(**plan_fields(ctx, body))
+    fields = plan_fields(ctx, body)
+    if ctx.preliminary_plan and ctx.eligible:
+        detail = dict(previous.detalle_plan)
+        detail.pop("investigacion_preliminar", None)
+        fields["detalle_plan"] = detail
+    ctx.change_plan(**fields)
     for action_id, row in pending.items():
         if action_id in cancel:
             if row.estado in {"en_curso", "ejecutada"}:
                 raise HTTPException(422, "Cancele las acciones iniciadas documentando su resultado")
             updated = update_action(ctx, row, estado="cancelada")
         else:
+            if not ctx.phase_allowed(row.fase):
+                ctx.conflict("La evaluación vigente no autoriza ratificar esta fase", row)
             if row.fase in ctx.plan.fases_no_aplicables:
                 raise HTTPException(422, "Una acción ratificada pertenece a una fase no aplicable")
             original = list(
@@ -614,6 +706,8 @@ def review_plan(ctx, body):
 def transition_plan(ctx, body):
     require_admin(ctx.actor)
     op = body.operacion
+    if ctx.preliminary_plan and op != "cancelar":
+        ctx.conflict("Reevalúe el expediente antes de resolver, cerrar o reabrir una investigación preliminar")
     ctx.check(body, current=op != "cancelar", allow_stale_plan=op == "reabrir")
     prior = ctx.plan.estado
     allowed, target = {
@@ -658,7 +752,7 @@ def transition_plan(ctx, body):
         )
     elif op == "cerrar" and not (prior_resolution and body.resultado and body.referencia):
         raise HTTPException(422, "Documente el cumplimiento del criterio de cierre y su evidencia")
-    elif op == "cancelar" and ctx.eligible:
+    elif op == "cancelar" and (ctx.eligible or ctx.preliminary_eligible):
         ctx.conflict("La cancelación requiere pérdida de elegibilidad")
     elif op == "reabrir":
         if states.difference(TERMINAL):

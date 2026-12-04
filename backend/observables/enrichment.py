@@ -15,7 +15,7 @@ import time
 
 import httpx
 
-from backend.observables.intelligence import extract_observables
+from backend.observables.intelligence import documentation_domain, extract_observables
 from backend.sensitive import Redactor, captured_strings
 
 _CACHE = OrderedDict()
@@ -27,6 +27,7 @@ _POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="tacticlens-enrichm
 _MISP_SLOTS = BoundedSemaphore(2)
 _MAX_PENDING = 60
 _MAX_INDICATORS = 30
+_LOCAL_DNS_SUFFIXES = {"local", "localhost", "internal", "lan", "test", "example", "invalid", "onion"}
 _ENDPOINTS = {
     "threatfox": "https://threatfox-api.abuse.ch/api/v1/",
     "urlhaus": "https://urlhaus-api.abuse.ch/v1/payload/",
@@ -349,6 +350,8 @@ def enrich(events):
                 continue
             if kind == "IP" and indicator["alcance_ip"] != "global":
                 result = _status(provider, "omitido", motivo="IP no pública")
+            elif kind == "Dominio" and (documentation_domain(value) or value.rsplit(".", 1)[-1] in _LOCAL_DNS_SUFFIXES):
+                result = _status(provider, "omitido", motivo="Dominio local o de uso especial")
             else:
                 result = _query(provider, kind, value, key, deadline)
             if isinstance(result, dict):

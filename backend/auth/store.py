@@ -50,6 +50,8 @@ def audit(conn, request, kind, user_id=None, actor=None, **metadata):
         "resultado",
         "notification_id",
         "revision",
+        "version",
+        "cambios",
     }
     if set(metadata) - allowed:
         raise ValueError("Metadatos de auditoría no permitidos")

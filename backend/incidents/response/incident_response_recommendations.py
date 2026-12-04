@@ -19,6 +19,7 @@ from backend.analysis.analysis_execution import (
     remaining,
 )
 from backend.analysis.analysis_state import digest
+from backend.analysis.presentation import provider_instructions
 from backend.incidents.response.incident_response import active_plan, add_action, require_admin
 from backend.incidents.response.incident_response_models import Model, Proposal
 
@@ -268,7 +269,7 @@ def generate(work):
                     "response_format": {"type": "json_object"},
                     "max_tokens": 2400,
                     "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "system", "content": provider_instructions(SYSTEM_PROMPT)},
                         {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)},
                     ],
                 },

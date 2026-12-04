@@ -453,13 +453,15 @@ def extract_observables(raw):
             )
             if item:
                 yield item
-        digest = raw.get("shasum")
-        if event_type != FAILED_DOWNLOAD and isinstance(digest, str) and SHA256.fullmatch(digest):
+        sha_fields = [(field, raw[field]) for field in ("shasum", "sha256")
+                      if isinstance(raw.get(field), str) and SHA256.fullmatch(raw[field])]
+        if event_type != FAILED_DOWNLOAD and len({value.lower() for _, value in sha_fields}) == 1:
+            field, digest = sha_fields[0]
             yield Observable(
                 "Hash",
                 digest.lower(),
                 digest,
-                "shasum",
+                field,
                 "campo_cowrie",
                 "archivo_subido" if event_type == UPLOAD else "archivo_capturado",
                 "resultado_registrado",

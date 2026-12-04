@@ -12,7 +12,8 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from starlette.concurrency import run_in_threadpool
 
-from backend.auth.mail import mailer
+from backend.auth.mail import mailbox, mailer
+from backend.auth.mail.outbox_policy import CLAIM_LEASE, failure, window_expired
 from backend.auth.security import fingerprint, now
 from backend.auth.store import approved, audit, identity, ip_hash, table
 
@@ -31,7 +32,6 @@ EVENTS = {
 }
 FAILURES = {"login_fallido", "mfa_rechazado", "reautenticacion_rechazada"}
 RECOVERY_KINDS = {"recuperacion_enlace", "recuperacion_rechazo"}
-CLAIM_LEASE = timedelta(minutes=5)
 logger = logging.getLogger(__name__)
 
 
@@ -201,6 +201,7 @@ def recovery_message(conn, request, row, recovery_id):
     if (
         row.tipo != "recuperacion_enlace"
         or record.estado != "aprobada"
+        or not record.enlace_vence_en
         or record.enlace_vence_en <= now()
     ):
         return None
@@ -444,7 +445,7 @@ def set_recovery_delivery(conn, request, recovery_id, state):
                 q.c.estado.in_(("aprobada", "rechazada", "completada")),
             )
             .values(
-                notificacion_estado={"aceptado": "enviada", "cancelado": "fallida"}.get(
+                notificacion_estado={"aceptado": "enviada", "cancelado": "fallida", "fallido": "fallida"}.get(
                     state, state
                 ),
                 notificado_en=now() if state == "aceptado" else None,
@@ -452,14 +453,34 @@ def set_recovery_delivery(conn, request, recovery_id, state):
         )
 
 
-def dispatch_one(request, identifier):
-    """Claim one committed reference. An uncertain claim is never retried automatically."""
-    q = table(request, "auth_notificacion")
+def recover_interrupted(conn, request, q, row, recovery_id, moment, local_marker, key):
     config = request.app.state.mail_config
+    state, result = "incierto", "interrumpido_durante_envio"
+    if local_marker and row.resultado == local_marker:
+        if mailbox.receipt(key).is_file():
+            state, result = "aceptado", "buzon_local"
+        elif row.intentos < config.max_attempts and not window_expired(row, moment):
+            state, result = "reintento", "archivo_no_publicado"
+        else:
+            state, result = "fallido", "archivo_no_publicado"
+    conn.execute(q.update().where(q.c.id_notificacion == row.id_notificacion).values(
+        estado=state, resultado=result, aceptado_en=moment if state == "aceptado" else None,
+        proximo_intento_en=moment if state == "reintento" else None))
+    set_recovery_delivery(conn, request, recovery_id, state)
+    audit(conn, request, "correo_notificacion_" + state,
+          notification_id=str(row.id_notificacion), resultado=result)
+
+
+def dispatch_one(request, identifier):
+    """Claim one committed reference and preserve uncertain SMTP results."""
+    q = table(request, "auth_notificacion")
+    settings, config = request.app.state.auth_settings, request.app.state.mail_config
+    local_marker = mailbox.claim_marker() if os.getenv("MAIL_TRANSPORT") == "file" and not settings.production else None
+    key = "tacticlens/notificacion/" + str(identifier)
     with request.app.state.engine.begin() as conn:
         row = (
             conn.execute(
-                select(q).where(q.c.id_notificacion == identifier).with_for_update(skip_locked=True)
+                select(q).where(q.c.id_notificacion == identifier, q.c.estado_registro == "vigente").with_for_update(skip_locked=True)
             )
             .mappings()
             .first()
@@ -471,41 +492,25 @@ def dispatch_one(request, identifier):
         if row.estado == "en_proceso":
             if row.ultimo_intento_en and row.ultimo_intento_en > moment - CLAIM_LEASE:
                 return
-            conn.execute(
-                q.update()
-                .where(q.c.id_notificacion == identifier)
-                .values(
-                    estado="incierto",
-                    resultado="interrumpido_durante_envio",
-                    proximo_intento_en=None,
-                )
-            )
-            set_recovery_delivery(conn, request, recovery_id, "incierto")
-            audit(
-                conn,
-                request,
-                "correo_notificacion_incierto",
-                notification_id=str(identifier),
-                resultado="interrumpido_durante_envio",
-            )
+            recover_interrupted(conn, request, q, row, recovery_id, moment, local_marker, key)
             return
         if (
             row.estado not in {"pendiente", "reintento", "fallido"}
             or row.intentos >= config.max_attempts
+            or (row.estado == "fallido" and row.proximo_intento_en is None)
         ):
             return
         if row.proximo_intento_en and row.proximo_intento_en > moment:
             return
-        message = message_for(conn, request, row, recovery_id)
-        if message is None or (
-            row.primer_intento_en and row.primer_intento_en <= moment - timedelta(hours=23)
-        ):
+        expired_window = window_expired(row, moment)
+        message = None if expired_window else message_for(conn, request, row, recovery_id)
+        if message is None:
             conn.execute(
                 q.update()
                 .where(q.c.id_notificacion == identifier)
                 .values(
                     estado="cancelado",
-                    resultado="referencia_no_disponible",
+                    resultado="ventana_idempotencia_vencida" if expired_window else "referencia_no_disponible",
                     proximo_intento_en=None,
                 )
             )
@@ -521,6 +526,7 @@ def dispatch_one(request, identifier):
                 primer_intento_en=row.primer_intento_en or moment,
                 ultimo_intento_en=moment,
                 proximo_intento_en=None,
+                resultado=local_marker or "envio_smtp_iniciado",
             )
         )
         set_recovery_delivery(conn, request, recovery_id, "en_proceso")
@@ -535,25 +541,18 @@ def dispatch_one(request, identifier):
     user_id, subject, content, reply_to = message
     state, result = (
         "aceptado",
-        "buzon_local" if os.getenv("MAIL_TRANSPORT") == "file" else "smtp_aceptado",
+        "buzon_local" if local_marker else "smtp_aceptado",
     )
     retryable = False
     try:
-        kwargs = {"idempotency_key": "tacticlens/notificacion/" + str(identifier)}
+        kwargs = {"idempotency_key": key}
         if reply_to:
             kwargs["reply_to"] = reply_to
         mailer.deliver(
-            request.app.state.auth_settings, row.destinatario, subject, content, **kwargs
+            settings, row.destinatario, subject, content, **kwargs
         )
-    except mailer.DeliveryUncertain:
-        state, result = "incierto", "aceptacion_no_confirmada"
-    except mailer.smtplib.SMTPResponseException as error:
-        state, result = "fallido", "error_smtp"
-        retryable = 400 <= error.smtp_code < 500
-    except OSError:
-        state, result, retryable = "fallido", "transporte_no_disponible", True
-    except (ValueError, RuntimeError, mailer.smtplib.SMTPException):
-        state, result = "fallido", "error_transporte"
+    except (ValueError, RuntimeError, OSError) as error:
+        state, result, retryable = failure(error)
     retry_at = None
     if retryable and attempt < config.max_attempts:
         state = "reintento"
@@ -603,8 +602,9 @@ def dispatch_pending(app, limit=12):
             conn.scalars(
                 select(q.c.id_notificacion)
                 .where(
+                    q.c.estado_registro == "vigente",
                     or_(
-                        q.c.estado == "pendiente",
+                        and_(q.c.estado == "pendiente", q.c.intentos < app.state.mail_config.max_attempts),
                         and_(
                             q.c.estado.in_(("reintento", "fallido")),
                             q.c.proximo_intento_en <= moment,

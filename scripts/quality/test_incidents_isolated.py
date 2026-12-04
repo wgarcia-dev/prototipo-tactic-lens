@@ -58,6 +58,12 @@ def main():
         INCIDENT_RESPONSE_AUTO_ENABLED="false",
         INCIDENT_RESPONSE_EMAIL_ENABLED="false",
         MAIL_OUTBOX_ENABLED="false",
+        MAIL_TRANSPORT="file",
+        MAIL_DEV_DIRECTORY=str(folder / "mail"),
+        LLM_API_KEY="",
+        LLM_BASE_URL="https://fixture.invalid",
+        HF_HUB_OFFLINE="1",
+        TRANSFORMERS_OFFLINE="1",
         AUTH_ENV="development",
         PYTHONUTF8="1",
     )
@@ -133,16 +139,18 @@ def main():
         finally:
             engine.dispose()
         tests = sys.argv[1:] or [
-            "test_incidents",
-            "test_incident_response",
-            "test_incident_automation",
-            "test_sigma_integration",
+            "test_incident_draft_provider",
+            "test_incident_response_flow",
+            "test_incident_operational.OperationalWorker.test_budget_survives_restart_and_concurrency_without_consuming_attempts",
+            "test_incident_operational.OperationalContracts",
+            "test_sigma_intelligence.SigmaPostgres.test_catalog_replay_relationships_and_provenance",
+            "test_sigma_intelligence.IntelligenceContracts",
         ]
         env["PYTHONPATH"] = str(root / "tests") + os.pathsep + str(root)
         print(f"Running tests. Log: {folder / 'tests.log'}", flush=True)
         with (folder / "tests.log").open("w", encoding="utf-8") as log:
             result = subprocess.run(
-                [sys.executable, "-m", "unittest", "-v", *tests],
+                [sys.executable, "-m", "scripts.quality.test_offline", *tests],
                 cwd=root,
                 env=env,
                 creationflags=flags,

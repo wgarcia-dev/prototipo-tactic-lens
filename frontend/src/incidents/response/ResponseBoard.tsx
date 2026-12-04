@@ -2,11 +2,14 @@ import {useEffect,useState,type FormEvent} from 'react'
 import {Link} from 'react-router-dom'
 import {useDraggable,useDroppable} from '@dnd-kit/core'
 import {BoardDrawer,KanbanInteraction} from '../../analysis/safeguards/SafeguardBoard'
-import {api,mutate} from '../../auth/client'
+import {api,ApiError,mutate} from '../../presentation/analysisApi'
 import {useAuth} from '../../auth/context'
 import {useMonitorQuery} from '../../monitoring/Realtime'
-import {actionStates,available,columns,dateTime,laneOf,lanes,laneStates,moves,operations,origins,pathFor,phases,priorities,
-  type Action,type Config,type History,type Lane,type Operation,type Page,type Person} from './model'
+import {ActionOperationForm} from './ActionOperationForm'
+import {EvidenceLink,evidenceLabels,ExecutionEvidence} from './ActionEvidence'
+import {Timeline} from './ActionHistory'
+import {actionStates,available,columns,laneOf,lanes,laneStates,moves,origins,pathFor,phases,priorities,
+  type Action,type Config,type Lane,type Operation,type Page,type Person} from './model'
 
 const DOMAIN=['respuesta_incidentes'] as const
 const emptyPage:Page<Action>={items:[],cursor:null}
@@ -14,46 +17,6 @@ const empty:Record<Lane,Page<Action>>={por_decidir:emptyPage,aprobadas:emptyPage
   por_verificar:emptyPage,finalizadas:emptyPage}
 export const input='input w-full mt-1'
 export const eventsFrom=(value:FormDataEntryValue|null)=>String(value??'').split(/[\s,]+/).filter(Boolean)
-
-export function EvidenceLink({event,session}:{event:string;session:string}) {
-  return <Link className="accent underline" to={'/sesiones/'+session+'?evento='+event}>Evento #{event}</Link>
-}
-
-export function Timeline({path,active=true}:{path:string;active?:boolean}) {
-  const [current,setCurrent]=useState<Page<History>>({items:[],cursor:null})
-  const [extra,setExtra]=useState<History[]>([])
-  const [more,setMore]=useState<string|null>()
-  const [busy,setBusy]=useState(false), [error,setError]=useState('')
-  useMonitorQuery(async signal=>{
-    if(!active)return
-    try {
-      const result=await api<Page<History>>(path,{signal})
-      if(!signal.aborted){setCurrent(result);setError('')}
-    } catch(failure) {if(!signal.aborted)setError((failure as Error).message);throw failure}
-  },5000,[path,active],DOMAIN)
-  const cursor=more===undefined?current.cursor:more
-  async function loadMore(){
-    if(!cursor||busy)return
-    setBusy(true)
-    try {
-      const result=await api<Page<History>>(path+(path.includes('?')?'&':'?')+'cursor='+cursor)
-      setExtra(items=>[...items,...result.items]);setMore(result.cursor);setError('')
-    } catch(failure) {setError((failure as Error).message)}
-    finally {setBusy(false)}
-  }
-  const entries=[...new Map([...current.items,...extra].map(item=>[item.id_cambio,item])).values()]
-  return <div className="space-y-2">
-    {error&&<p role="alert">{error}</p>}
-    {entries.map(entry=><article key={entry.id_cambio} className="border-b line py-2 text-sm">
-      <strong>{entry.operacion.replaceAll('_',' ')}</strong>
-      <p className="muted">{dateTime(entry.creado_en)} · {entry.actor} · Evaluación {entry.revision_evaluacion}</p>
-      <p className="break-words">{entry.motivo}</p>
-      {['resultado','referencia','estado'].map(key=>typeof entry.detalle[key]==='string'
-        ?<p key={key} className="break-words">{String(entry.detalle[key])}</p>:null)}
-    </article>)}
-    {cursor&&<button className="btn-secondary" disabled={busy} onClick={()=>void loadMore()}>Más actuaciones</button>}
-  </div>
-}
 
 function Card({action,draggable,open}: {action:Action;draggable:boolean;open:()=>void}) {
   const drag=useDraggable({id:action.id_accion,data:{task:action,stage:laneOf(action.estado)},disabled:!draggable})
@@ -63,6 +26,7 @@ function Card({action,draggable,open}: {action:Action;draggable:boolean;open:()=
         <strong className="accent block break-words">{action.medida}</strong>
         {action.codigo_accion&&<span className="kanban-card-meta">{action.codigo_incidente} · {action.codigo_accion}</span>}
         <span className="kanban-card-meta">{phases[action.fase]} · {actionStates[action.estado]}</span>
+        {action.investigacion_preliminar&&<span className="badge">Investigación preliminar</span>}
         {action.prioridad&&<span className="kanban-card-meta">{priorities[action.prioridad]} · {origins[action.origen_plan??'manual']}</span>}
         <span className="kanban-card-meta muted">{action.responsable??'Sin asignar'}{action.vence_en&&' · Vence '+action.vence_en}</span>
         {action.vencida&&<span className="badge warn">Vencida</span>}
@@ -95,40 +59,48 @@ function ActionEditor({initial,requested,people,onClose,onSaved}:{
 }) {
   const {session}=useAuth()
   const admin=session?.usuario.rol==='administrador'
-  const [action,setAction]=useState<Action>(initial), [operation,setOperation]=useState<Operation|''>(requested??'')
+  const [action,setAction]=useState<Action>(initial)
   const [draft,setDraft]=useState({action:initial.revision_accion,evaluation:initial.revision_evaluacion_actual})
   const [busy,setBusy]=useState(false), [error,setError]=useState('')
+  const [loadError,setLoadError]=useState('')
+  const [confirmed,setConfirmed]=useState(false), [denied,setDenied]=useState(false)
   const path=pathFor(initial.id_incidente)+'/acciones/'+initial.id_accion
   useMonitorQuery(async signal=>{
     try {
       const result=await api<Action>(path,{signal})
-      if(!signal.aborted)setAction(result)
-    } catch(failure) {if(!signal.aborted)setError((failure as Error).message);throw failure}
+      if(!signal.aborted){setAction(result);setLoadError('');setConfirmed(true);setDenied(false)}
+    } catch(failure) {if(!signal.aborted)updateError(failure);throw failure}
   },5000,[path],DOMAIN)
   const choices=available(action,admin,session?.usuario.id_usuario)
+  const showExecution=confirmed&&admin&&action.estado==='ejecutada'
+  const originalEvidence=new Set(showExecution?action.ejecucion?.evidencia.map(item=>item.id_evidencia):[])
+  const otherEvidence=action.evidencia?.filter(item=>!originalEvidence.has(item.id_evidencia))??[]
   const stale=draft.action!==action.revision_accion||draft.evaluation!==action.revision_evaluacion_actual
-  const operationAllowed=!!operation&&choices.includes(operation)
-  const needsResult=['ejecutar','verificar','devolver'].includes(operation)||
-    operation==='cancelar'&&['ejecutada','en_curso'].includes(action.estado)
+  function updateError(failure:unknown){
+    if(failure instanceof ApiError&&[403,404].includes(failure.status))setDenied(true)
+    setLoadError((failure as Error).message)
+  }
 
-  async function save(event:FormEvent<HTMLFormElement>){
-    event.preventDefault()
-    if(!operationAllowed||busy||stale)return
-    const form=new FormData(event.currentTarget)
+  async function save(operation:Operation,form=new FormData()){
+    if(!choices.includes(operation)||busy||stale||loadError||!confirmed)return
     setBusy(true);setError('')
     try {
       await mutate(path+'/transiciones',{operacion:operation,revision_evaluacion:draft.evaluation,
         revision_esperada:draft.action,motivo:form.get('motivo'),
         id_responsable:form.get('responsable')||null,vence_en:form.get('vence_en')||null,
-        resultado:form.get('resultado')||null,referencia:form.get('referencia')||null,eventos:eventsFrom(form.get('eventos'))})
+        resultado:form.get('resultado')||null,referencia:form.get('referencia')||null,eventos:form.getAll('eventos').map(String)})
       onSaved();onClose()
     } catch(failure) {
       setError((failure as Error).message)
-      api<Action>(path).then(setAction).catch(()=>{})
+      api<Action>(path).then(setAction).catch(updateError)
     } finally {setBusy(false)}
   }
-  return <BoardDrawer title={action.medida} onClose={onClose}>
+  if(denied)return <BoardDrawer title="Actuación no disponible" onClose={onClose}>
+    <p role="alert">La actuación ya no está disponible para esta cuenta.</p>
+  </BoardDrawer>
+  return <BoardDrawer title={action.medida} onClose={onClose} className="response-action-drawer">
     <p className="text-sm muted">{phases[action.fase]} · {actionStates[action.estado]}</p>
+    {action.investigacion_preliminar&&<p className="badge">Investigación preliminar</p>}
     <p className="text-sm muted">Revisión de evaluación validada · {action.revision_validada}</p>
     <p>{action.objetivo}</p><p>{action.justificacion}</p>
     {action.procedencia?.descripcion&&<p>{action.procedencia.descripcion}</p>}
@@ -136,35 +108,19 @@ function ActionEditor({initial,requested,people,onClose,onSaved}:{
     {!!action.procedencia?.mitre?.length&&<p>MITRE {action.procedencia.mitre.join(', ')}</p>}
     {!!action.procedencia?.dependencias?.length&&<p>Acciones predecesoras {action.procedencia.dependencias.length}</p>}
     <p><strong>Criterio de verificación</strong> {action.criterio_verificacion}</p>
+    {showExecution&&<ExecutionEvidence execution={action.ejecucion}/>}
     {action.desactualizada&&<p className="badge warn">Plan desactualizado</p>}
+    {loadError&&<p role="alert">No se pudo verificar la revisión actual. {loadError}</p>}
     {error&&<p role="alert">{error}</p>}
     {stale&&<p role="status">La acción cambió. <button className="btn-secondary"
-      onClick={()=>{setDraft({action:action.revision_accion,evaluation:action.revision_evaluacion_actual});setOperation('');setError('')}}>
+      onClick={()=>{setDraft({action:action.revision_accion,evaluation:action.revision_evaluacion_actual});setError('')}}>
       Revisar nueva versión</button></p>}
-    {choices.length>0&&<form onSubmit={save} className="space-y-3 border-t line pt-3">
-      <label className="block">Operación<select className={input} value={operationAllowed?operation:''}
-        onChange={event=>setOperation(event.target.value as Operation|'')} required>
-        <option value="">Seleccione una operación</option>
-        {choices.map(choice=><option value={choice} key={choice}>{operations[choice]}</option>)}
-      </select></label>
-      {operationAllowed&&<>
-        {operation==='asignar'&&<>
-          <label className="block">Responsable<select className={input} name="responsable" required defaultValue={action.id_responsable??''}>
-            <option value="">Seleccione</option>{people.map(person=><option value={person.id_usuario} key={person.id_usuario}>{person.nombre_usuario}</option>)}</select></label>
-          <label className="block">Vence<input type="date" name="vence_en" className={input} defaultValue={action.vence_en??''}/></label>
-        </>}
-        <label className="block">Motivo<textarea className={input} name="motivo" required minLength={8} maxLength={2000}/></label>
-        {(needsResult||operation==='avanzar')&&<>
-          <label className="block">Resultado<textarea className={input} name="resultado" required={needsResult} minLength={8} maxLength={2000}/></label>
-          <label className="block">Referencia verificable<input className={input} name="referencia" minLength={8} maxLength={2000}/></label>
-          <label className="block">IDs de eventos citados<input className={input} name="eventos" placeholder="Separados por coma"/></label>
-        </>}
-        <button className="btn" disabled={busy||stale}>{busy?'Guardando…':'Confirmar '+operations[operation as Operation].toLowerCase()}</button>
-      </>}
-    </form>}
-    {!!action.evidencia?.length&&<section><h3 className="font-semibold">Evidencia</h3>
-      <ul className="space-y-1 text-sm">{action.evidencia.map(item=><li key={item.id_evidencia}>
-        {item.tipo} · {item.id_evento&&item.id_sesion?<EvidenceLink event={item.id_evento} session={item.id_sesion}/>:item.referencia}</li>)}</ul>
+    {choices.length>0&&<ActionOperationForm key={draft.action+':'+draft.evaluation} action={action}
+      choices={choices} requested={requested} people={people} busy={busy}
+      disabled={stale||!!loadError||!confirmed} onApply={(operation,form)=>void save(operation,form)}/>}
+    {(otherEvidence.length>0||action.hay_mas_evidencia)&&<section><h3 className="font-semibold">Evidencia</h3>
+      <ul className="space-y-1 text-sm">{otherEvidence.map(item=><li key={item.id_evidencia}>
+        {evidenceLabels[item.tipo]??item.tipo} · {item.id_evento&&item.id_sesion?<EvidenceLink event={item.id_evento} session={item.id_sesion}/>:item.referencia}</li>)}</ul>
       {action.hay_mas_evidencia&&<p className="muted">Se muestran las últimas 100 referencias. Consulte el historial y el informe para el alcance restante.</p>}
     </section>}
     <h3 className="font-semibold">Historial de la acción</h3>
@@ -184,14 +140,14 @@ function HistoricalDrafts({enabled}:{enabled:boolean}){
       else{setQueued(result.total);setPreview(undefined)}
     }catch(failure){setError((failure as Error).message)}finally{setBusy(false)}
   }
-  return <details className="panel p-3"><summary>Borradores para candidatos históricos</summary>
+  return <details className="panel p-3"><summary>Propuestas para candidatos históricos</summary>
     <div className="space-y-2 mt-2"><button className="btn-secondary" disabled={busy} onClick={()=>void submit(true)}>Previsualizar lote histórico</button>
-      {preview&&<p>{preview.length} candidatos con evidencia verificable y sin borrador.</p>}
+      {preview&&<p>{preview.length} candidatos con evidencia verificable y sin propuesta.</p>}
       {!!preview?.length&&<ul className="text-sm max-h-48 overflow-auto">{preview.map(item=><li key={item.id_incidente}>
         <Link className="accent underline" to={pathFor(item.id_incidente)}>INC-{item.id_incidente.slice(0,8)}</Link></li>)}</ul>}
-      {!!preview?.length&&<button className="btn" disabled={!enabled||busy} onClick={()=>void submit(false)}>Encolar borradores en DeepSeek</button>}
+      {!!preview?.length&&<button className="btn" disabled={!enabled||busy} onClick={()=>void submit(false)}>Encolar propuestas en DeepSeek</button>}
       {!enabled&&<p className="muted">La generación con DeepSeek está deshabilitada.</p>}
-      {queued!==undefined&&<p role="status">{queued} borradores encolados.</p>}
+      {queued!==undefined&&<p role="status">{queued} propuestas encoladas.</p>}
       {error&&<p role="alert">{error}</p>}</div>
   </details>
 }
@@ -206,6 +162,7 @@ export function ResponseBoard({incident,actionId,refresh=0,onChanged}:{incident?
   const [refreshLocal,reload]=useState(0)
   const [filter,setFilter]=useState({incident:incident??'',person:'',state:'',prioridad:'',origen:'',vencimiento:'',mias:false})
   const [selected,setSelected]=useState<{action:Action;operation?:Operation}>()
+  const mine=!admin||filter.mias
   useEffect(()=>{
     if(!incident||!actionId)return
     const controller=new AbortController()
@@ -219,8 +176,8 @@ export function ResponseBoard({incident,actionId,refresh=0,onChanged}:{incident?
     const params=new URLSearchParams({limite:'12'})
     for(const state of laneStates[lane])if(!filter.state||filter.state===state)params.append('estado',state)
     if(filter.incident)params.set('id_incidente',filter.incident)
-    if(filter.person)params.set('id_responsable',filter.person)
-    if(filter.mias)params.set('mias','true')
+    if(admin&&!mine&&filter.person)params.set('id_responsable',filter.person)
+    if(mine)params.set('mias','true')
     for(const key of ['prioridad','origen','vencimiento'] as const)if(filter[key])params.set(key,filter[key])
     if(cursor)params.set('cursor',cursor)
     return boardPath+'?'+params
@@ -242,12 +199,12 @@ export function ResponseBoard({incident,actionId,refresh=0,onChanged}:{incident?
       if(!signal.aborted){setPages(Object.fromEntries(results) as typeof pages);setError('')}
     } catch(failure) {if(!signal.aborted)setError((failure as Error).message);throw failure}
     finally {if(!signal.aborted)setLoading(false)}
-  },5000,[filter,depths,refresh,refreshLocal],DOMAIN)
+  },5000,[filter,depths,refresh,refreshLocal,admin,actor],DOMAIN)
   useMonitorQuery(async signal=>{
-    const values=await Promise.all([api<Person[]>('/respuestas-incidentes/responsables',{signal}),
+    const values=await Promise.all([admin?api<Person[]>('/respuestas-incidentes/responsables',{signal}):Promise.resolve([]),
       api<Config>('/respuestas-incidentes/configuracion',{signal})])
     if(!signal.aborted){setPeople(values[0]);setConfig(values[1])}
-  },5000,[],DOMAIN)
+  },5000,[admin],DOMAIN)
   function change(event:FormEvent<HTMLFormElement>){
     event.preventDefault()
     const form=new FormData(event.currentTarget)
@@ -271,15 +228,15 @@ export function ResponseBoard({incident,actionId,refresh=0,onChanged}:{incident?
     finally {setSaving(false)}
   }
   return <section className="space-y-4">
-    <div className="flex justify-between flex-wrap gap-3"><h2 className="font-semibold text-xl">{filter.mias?'Mis acciones':'Tablero de respuesta'}</h2>
-      <button className="btn-secondary" aria-pressed={filter.mias} onClick={()=>{
+    <div className="flex justify-between flex-wrap gap-3"><h2 className="font-semibold text-xl">{mine?'Mis acciones':'Tablero de respuesta'}</h2>
+      {admin&&<button className="btn-secondary" aria-pressed={filter.mias} onClick={()=>{
         setLoading(true);setDepths({});setFilter({...filter,mias:!filter.mias})
-      }}>{filter.mias?'Todas las acciones':'Mis acciones'}</button>
+      }}>{filter.mias?'Todas las acciones':'Mis acciones'}</button>}
       {config&&<span className="badge">{config.wip_activo?'Límite WIP '+config.limite_wip:'Sin límite WIP'}</span>}</div>
     <form onSubmit={change} className="response-filters panel grid">
       {!incident&&<label>Incidente<input className={input} name="incidente" placeholder="Identificador UUID"/></label>}
-      <label>Responsable<select className={input} name="responsable" disabled={filter.mias}><option value="">Todos</option>
-        {people.map(person=><option value={person.id_usuario} key={person.id_usuario}>{person.nombre_usuario}</option>)}</select></label>
+      {admin&&!mine&&<label>Responsable<select className={input} name="responsable"><option value="">Todos</option>
+        {people.map(person=><option value={person.id_usuario} key={person.id_usuario}>{person.nombre_usuario}</option>)}</select></label>}
       <label>Estado<select className={input} name="estado"><option value="">Todos</option>
         {Object.entries(actionStates).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
       <label>Prioridad<select className={input} name="prioridad"><option value="">Todas</option>
@@ -306,11 +263,11 @@ export function ResponseBoard({incident,actionId,refresh=0,onChanged}:{incident?
       onMove={(action,lane)=>setSelected({action,operation:moves(action,admin,actor)[lane]})}>
       {(active,board)=><div ref={board} className="safeguard-kanban response-kanban" aria-label="Kanban de respuesta">
         {columns.map(lane=><Column key={lane} lane={lane} active={active} allowed={allowed} busy={loading}
-          page={pages[lane]} open={action=>setSelected({action})}
+          page={{...pages[lane],items:pages[lane].items.filter(item=>!mine||item.id_responsable===actor)}} open={action=>setSelected({action})}
           more={()=>{setLoading(true);setDepths(values=>({...values,[lane]:(values[lane]??1)+1}))}}/>)}
       </div>}
     </KanbanInteraction>
-    {selected&&<ActionEditor key={selected.action.id_accion} initial={selected.action} requested={selected.operation} people={people}
+    {selected&&(admin||selected.action.id_responsable===actor)&&<ActionEditor key={selected.action.id_accion} initial={selected.action} requested={selected.operation} people={people}
       onClose={()=>setSelected(undefined)} onSaved={()=>{if(onChanged)onChanged();else reload(value=>value+1)}}/>}
   </section>
 }

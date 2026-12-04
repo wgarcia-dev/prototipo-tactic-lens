@@ -1,5 +1,9 @@
 .response-kanban { grid-template-columns:repeat(5,minmax(0,1fr)); }
 .response-kanban .kanban-column-header { min-height:3.5rem; }
+.response-action-drawer { overflow-wrap:anywhere; }
+.response-action-drawer .safeguard-drawer-header h2 { min-inline-size:0; }
+.response-action-drawer .safeguard-drawer-content { min-inline-size:0; overflow-x:hidden; }
+.response-action-drawer :is(fieldset,legend,.input) { min-inline-size:0; max-inline-size:100%; }
 @media (min-width:901px) and (max-width:1250px) {
   .response-kanban { grid-template-columns:repeat(5,minmax(12rem,1fr)); overflow-x:auto; padding-bottom:.5rem; }
 }

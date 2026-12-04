@@ -4,14 +4,14 @@ import os
 from typing import Annotated, Literal
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select, exists, func, or_
-from sqlalchemy.dialects.postgresql import insert
 
 from backend.api import local_only, sensor_ids
 from backend.auth.store import audit, require_admin
 from backend.incidents.incidents import lock_incident
 from backend.detection.incident_policy import digest
+from backend.detection.replay import batch
 
 router = APIRouter(prefix="/api/sigma", tags=["Sigma"], dependencies=[Depends(local_only)])
 Level = Literal["informational", "low", "medium", "high", "critical"]
@@ -135,49 +135,39 @@ class Replay(BaseModel):
 
 @router.post("/reprocesar", status_code=202)
 def replay(request: Request, payload: Replay) -> dict:
+    return replay_selection(request, payload.id_sesion, payload.desde_id, motivo=payload.motivo)
+
+
+@router.get("/reprocesar")
+def replay_status(request: Request, id_sesion: UUID,
+                  desde_id: Annotated[int, Query(ge=0, le=9223372036854775807)] = 0,
+                  hasta_id: Annotated[int, Query(ge=0, le=9223372036854775807)] | None = None,
+                  iniciado_en: AwareDatetime | None = None) -> dict:
+    return replay_selection(request, id_sesion, desde_id, hasta_id=hasta_id, iniciado_en=iniciado_en)
+
+
+def replay_selection(request, id_sesion, desde_id, *, hasta_id=None, iniciado_en=None, motivo=None):
     tables = tables_from(request)
     compiled = getattr(request.app.state, "sigma_rules", None)
     if not compiled or os.getenv("SIGMA_ENABLED", "false").lower() != "true":
         raise HTTPException(409, "Active Sigma y reinicie el servicio antes de reprocesar")
-    j, v, s = (tables[k] for k in ("sigma_trabajo", "evento", "sesion"))
+    s = tables["sesion"]
     with request.app.state.engine.begin() as conn:
         _, user = require_admin(conn, request)
         if not conn.scalar(
             select(s.c.id_sesion).where(
-                s.c.id_sesion == payload.id_sesion, s.c.id_honeypot.in_(sensor_ids())
+                s.c.id_sesion == id_sesion, s.c.id_honeypot.in_(sensor_ids())
             )
         ):
             raise HTTPException(404, "Sesión no encontrada")
-        ids = list(
-            conn.scalars(
-                select(v.c.id_evento)
-                .where(v.c.id_sesion == payload.id_sesion, v.c.id_evento > payload.desde_id)
-                .order_by(v.c.id_evento)
-                .limit(501)
-            )
-        )
-        for eid in ids[:500]:
-            conn.execute(
-                insert(j)
-                .values(version=compiled.version, id_evento=eid, estado="pendiente")
-                .on_conflict_do_update(
-                    index_elements=[j.c.version, j.c.id_evento],
-                    set_={"estado": "pendiente", "intentos": 0, "error_codigo": None},
-                    where=j.c.estado.in_(("omitido", "error")),
-                )
-            )
-        audit(
-            conn,
-            request,
-            "sigma_reprocesamiento",
-            actor=user.id_usuario,
-            referencia_hash=digest(
-                [str(payload.id_sesion), compiled.version, ids[:500], payload.motivo]
-            ),
-            resultado="encolado",
-        )
-    return {
-        "seleccionados": min(len(ids), 500),
-        "siguiente_desde_id": str(ids[499]) if len(ids) > 500 else None,
-        "version": compiled.version,
-    }
+        result = batch(conn, tables, compiled.version, id_sesion, desde_id, hasta_id,
+                       write=motivo is not None, started=iniciado_en)
+        if motivo is not None:
+            if result["encolados"]:
+                from backend.live.realtime import notify_change
+
+                notify_change(conn, sensor_ids(), "sigma")
+            audit(conn, request, "sigma_reprocesamiento", actor=user.id_usuario,
+                  referencia_hash=digest([str(id_sesion), compiled.version, desde_id, result["hasta_id"], motivo]),
+                  resultado="encolado" if result["encolados"] else "sin_cambios")
+    return result

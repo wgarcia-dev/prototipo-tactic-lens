@@ -81,6 +81,8 @@ RESPONSE_GRANTS = {
 RESPONSE_AUTOMATION_GRANTS = {
     "incidente_borrador": ("SELECT", "INSERT", "UPDATE"),
     "incidente_borrador_version": ("SELECT", "INSERT"),
+    "incidente_borrador_consumo": ("SELECT", "INSERT", "UPDATE"),
+    "incidente_presupuesto_aviso": ("SELECT", "INSERT"),
     "incidente_aviso": ("SELECT", "INSERT", "UPDATE"),
 }
 

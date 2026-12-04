@@ -4,9 +4,13 @@ import {api,mutate} from '../auth/client'
 import {useAuth} from '../auth/context'
 import {useMonitorQuery} from '../monitoring/Realtime'
 import {dateTime} from './evaluationModel'
+import {SigmaReplay} from './SigmaReplay'
 
 const domains=['incidentes'] as const
 const levels=['informational','low','medium','high','critical']
+const modalityLabels:Record<string,string>={
+  shell:'Shell',proxy:'Proxy',llm:'LLM',unknown:'Procedencia sin verificar'
+}
 type Detection={detection_id:string;rule_id:string;title:string;severity:string;timestamp:string;kind:string;
   session_ids:string[];modalities:string[];mitre:string[];id_alerta:string|null;
   evidence:{id_evento:string;eventid:string;timestamp:string;original_sha256:string}[]}
@@ -17,8 +21,7 @@ export function SigmaPanel({incident,sessionId,revision,onIncorporated}:{inciden
   const {session}=useAuth()
   const [data,setData]=useState<Result>(),[status,setStatus]=useState<Status>(),[error,setError]=useState('')
   const [page,setPage]=useState(1),[level,setLevel]=useState(''),[alerts,setAlerts]=useState(false)
-  const [message,setMessage]=useState(''),[busy,setBusy]=useState(false),[refresh,reload]=useState(0)
-  const [next,setNext]=useState<string|null>('0')
+  const [busy,setBusy]=useState(false),[refresh,reload]=useState(0)
   const [pending,setPending]=useState(0)
   useMonitorQuery(async signal=>{
     const params=new URLSearchParams({pagina:String(page),solo_alertas:String(alerts)})
@@ -60,24 +63,14 @@ export function SigmaPanel({incident,sessionId,revision,onIncorporated}:{inciden
     {data?.items.length===0&&!error&&<p className="muted">Sin coincidencias para este filtro. Esto no demuestra ausencia de actividad maliciosa.</p>}
     {data?.items.map(d=><details key={d.detection_id} className="rounded-lg border line bg-[#102031] px-4 py-3 space-y-2 break-words">
       <summary className="cursor-pointer text-sm font-semibold">{d.id_alerta?'Alerta · ':''}<span className={d.id_alerta?"badge warn":"badge"}>{d.severity}</span> {d.title} <time className="muted text-xs font-normal">{dateTime(d.timestamp)}</time></summary>
-      <p className="text-sm">{d.kind==='correlation'?'Correlación':'Detección individual'} · {d.modalities.join(', ')} · {d.mitre.join(', ')||'Sin técnica etiquetada'}</p>
+      <p className="text-sm">{d.kind==='correlation'?'Correlación':'Detección individual'} · {d.modalities.map(mode=>modalityLabels[mode]??mode).join(', ')} · {d.mitre.map(tag=>tag.replace(/^attack\./i,'').toUpperCase()).join(', ')||'Regla sin técnica ATT&CK etiquetada'}</p>
       <p className="text-xs break-all muted">Regla {d.rule_id} · Detección {d.detection_id}</p>
       <ul className="text-sm">{d.session_ids.map(sid=><li key={sid}><Link className="accent underline" to={'/sesiones/'+sid}>Sesión {sid}</Link></li>)}</ul>
       <ul className="text-sm">{d.evidence.map(e=><li key={e.id_evento}>Evento {e.id_evento} · {e.eventid} · {dateTime(e.timestamp)}</li>)}</ul>
     </details>)}
     {(page>1||data?.hay_mas)&&<div className="flex gap-2"><button className="btn-secondary" disabled={page===1} onClick={()=>setPage(p=>p-1)}>Anterior</button>
       <span>Página {page}</span><button className="btn-secondary" disabled={!data?.hay_mas} onClick={()=>setPage(p=>p+1)}>Siguiente</button></div>}
-    {sessionId&&session?.usuario.rol==='administrador'&&<details><summary>Reprocesar eventos históricos de esta sesión</summary>
-      <form className="space-y-2 mt-2" onSubmit={async e=>{
-        e.preventDefault();if(busy||next===null)return
-        const form=new FormData(e.currentTarget);setBusy(true);setMessage('')
-        try{
-          const result=await mutate<{seleccionados:number;siguiente_desde_id:string|null}>('/sigma/reprocesar',{
-            id_sesion:sessionId,motivo:form.get('motivo'),desde_id:next})
-          setNext(result.siguiente_desde_id);setMessage(`${result.seleccionados} eventos seleccionados. Los ya completados se conservan.`);reload(n=>n+1)
-        }catch(failure){setMessage((failure as Error).message)}finally{setBusy(false)}
-      }}><label className="block">Justificación<input className="input w-full" name="motivo" required minLength={12} maxLength={1000}/></label>
-        <button className="btn-secondary" disabled={busy||next===null||!status?.habilitado}>{busy?'Encolando…':next==='0'?'Encolar hasta 500 eventos':'Encolar siguiente lote'}</button>
-        {message&&<p role="status">{message}</p>}</form></details>}
+    {sessionId&&session?.usuario.rol==='administrador'&&
+      <SigmaReplay key={sessionId} sessionId={sessionId} enabled={!!status?.habilitado} onQueued={()=>reload(n=>n+1)}/>}
   </section>
 }

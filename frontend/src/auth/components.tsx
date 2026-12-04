@@ -203,7 +203,7 @@ export function AuthFrame({
             <span>Correo verificado · Cuenta autorizada · Segundo factor</span>
           </div>
         </div>
-        <p className="auth-brand-footer">Prototipo académico · TacticLens</p>
+        <p className="auth-brand-footer">Plataforma de inteligencia de amenazas · TacticLens</p>
       </aside>
       <section className="auth-content">
         <div className="auth-card">

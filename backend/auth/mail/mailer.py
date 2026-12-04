@@ -3,15 +3,14 @@
 from email.message import EmailMessage
 from email.utils import format_datetime
 import os
-from pathlib import Path
 import smtplib
 import ssl
 import re
-from uuid import uuid4
 
 from backend.auth.security import now
 from backend.auth.mail.email_templates import html_content, render_email
 from backend.auth.mail.mail_config import MailConfig, address
+from backend.auth.mail.mailbox import publish
 
 
 class DeliveryUncertain(RuntimeError):
@@ -41,12 +40,7 @@ def deliver(settings, recipient, subject, content, *, reply_to=None, idempotency
     )
     transport = os.getenv("MAIL_TRANSPORT", "smtp")
     if transport == "file" and not settings.production:
-        directory = Path(os.getenv("MAIL_DEV_DIRECTORY", ".local/mail"))
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        path = directory / (now().strftime("%Y%m%d-%H%M%S-") + uuid4().hex + ".eml")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(message.as_bytes())
+        publish(message.as_bytes(), idempotency_key)
         return
     if transport != "smtp":
         raise RuntimeError("Transporte de correo no permitido")
@@ -60,7 +54,8 @@ def deliver(settings, recipient, subject, content, *, reply_to=None, idempotency
     port = int(os.getenv("SMTP_PORT", "465" if implicit_tls else "587"))
     smtp_class = smtplib.SMTP_SSL if implicit_tls else smtplib.SMTP
     kwargs = {"context": ssl.create_default_context()} if implicit_tls else {}
-    with smtp_class(host, port, timeout=10, **kwargs) as smtp:
+    smtp = smtp_class(host, port, timeout=10, **kwargs)
+    try:
         if starttls and not implicit_tls:
             smtp.starttls(context=ssl.create_default_context())
         user = os.getenv("SMTP_USER", "")
@@ -68,5 +63,12 @@ def deliver(settings, recipient, subject, content, *, reply_to=None, idempotency
             smtp.login(user, os.getenv("SMTP_PASSWORD", ""))
         try:
             smtp.send_message(message)
-        except (OSError, smtplib.SMTPServerDisconnected):
+        except (smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused, smtplib.SMTPNotSupportedError):
+            raise
+        except OSError:
             raise DeliveryUncertain("No se pudo confirmar la aceptación SMTP") from None
+    finally:
+        try:
+            smtp.close()  # A disconnect after DATA must not replace the delivery result.
+        except OSError:
+            pass

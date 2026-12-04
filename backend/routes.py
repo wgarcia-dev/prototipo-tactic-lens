@@ -99,6 +99,7 @@ from backend.live.realtime import notify_change
 from backend.incidents.incident_assessment import assess, IncidentDecision, validate_decision
 from backend.auth.store import require_admin, audit
 from backend.reports.session_report import report_snapshot
+from backend.analysis.presentation import provider_instructions, report_presentation
 from backend.rag.retrieval import context as retrieve_context, ready_embeddings, select_candidates
 from backend.rag.evidence.mitre_evidence import AUTO_CLASSIFICATION, CONTRACTS, VALIDATOR_VERSION
 from backend.rag.validation import validate as validate_mitre
@@ -447,7 +448,7 @@ def session_report(
         from fastapi.responses import JSONResponse
 
         return JSONResponse(
-            {**report, "snapshot": snapshot or token},
+            {**report_presentation(report), "snapshot": snapshot or token},
             headers={"Cache-Control": "no-store, private"},
         )
     from backend.reports.report_export import PDF_TYPE, WORD_TYPE, render_docx, render_pdf
@@ -678,7 +679,7 @@ def real_result(events, rag=None, trace=None, *, send=None, max_output_tokens=No
         "model": model,
         **parameters,
         "messages": [
-            {"role": "system", "content": analysis_instruction() + RAG_INSTRUCTION},
+            {"role": "system", "content": provider_instructions(analysis_instruction() + RAG_INSTRUCTION)},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)},
         ],
     }

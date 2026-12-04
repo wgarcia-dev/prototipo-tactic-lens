@@ -60,7 +60,7 @@ export const mappingReviewLabels: Record<string, string> = {
 
 export const mitreGradeLabels: Record<string, string> = {
   intento: 'Intento',
-  resultado_en_honeypot: 'Resultado observado en el honeypot',
+  resultado_en_honeypot: 'Resultado observado en el sistema monitoreado',
 }
 
 export const mitreBrowseStates = {

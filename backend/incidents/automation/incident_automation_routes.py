@@ -5,28 +5,28 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import Field
+from pydantic import Field, model_validator
 from sqlalchemy import and_, func, select
 
 from backend.api import local_only, sensor_ids
 from backend.auth.store import audit
+from backend.incidents.automation.draft_assignment import draft_suggestions, suggested as suggested
+from backend.incidents.automation.draft_edit_audit import edit_changes
 from backend.incidents.automation.incident_automation import (
     ELIGIBLE,
-    DraftPlan,
-    DraftResult,
     enqueue_draft,
     enabled,
     evidence_context,
     store_version,
     valid_view,
-    verify_plan,
     view_for_job,
 )
+from backend.incidents.automation.draft_schema import DraftPlan, DraftResult, verify_plan
 from backend.incidents.incident_notices import (
     TEXT,
     incident_sensors,
     issue,
-    visible_notices,
+    single_draft_notice, visible_notices,
     workload,
 )
 from backend.incidents.response.incident_response import (
@@ -34,6 +34,7 @@ from backend.incidents.response.incident_response import (
     active_plan,
     add_action,
     eligible_actor,
+    legacy_provenance,
     open_plan,
     require_admin,
     today_local,
@@ -46,11 +47,13 @@ from backend.incidents.response.incident_response_models import (
     Description,
     Model,
     PlanInput,
+    VersionedChange,
 )
-from backend.incidents.response.incident_response_routes import context, response_schema
+from backend.incidents.response.incident_response_routes import context, response_schema, user_names
 from backend.incidents.incidents import scoped
 from backend.analysis.analysis_state import digest
 from backend.live.realtime import notify_change
+from backend.incidents.response.action_access import action_notice_visibility
 
 
 def automation_schema(request: Request):
@@ -63,6 +66,7 @@ router = APIRouter(
     prefix="/api/incidentes/{id_incidente}/respuesta/borradores", dependencies=dependencies
 )
 board = APIRouter(prefix="/api/respuestas-incidentes", dependencies=dependencies)
+EDIT_REASON = "Propuesta de respuesta actualizada por el administrador"
 
 
 class RequestDraft(Model):
@@ -71,17 +75,24 @@ class RequestDraft(Model):
 
 class Decision(Model):
     estado: Literal["pendiente", "elegible", "rechazada"]
-    motivo: Description
+    motivo: Description | None = None
     id_responsable: UUID | None = None
 
+    @model_validator(mode="after")
+    def rejection_reason(self):
+        if self.estado == "rechazada" and (not self.motivo or self.motivo == EDIT_REASON):
+            raise ValueError("Indique el motivo de rechazo de la actuación")
+        return self
 
-class EditDraft(Change):
+
+class EditDraft(VersionedChange):
     plan: DraftPlan
     decisiones: dict[str, Decision] = Field(default_factory=dict, max_length=8)
 
 
-class ApproveDraft(Change):
+class ApproveDraft(VersionedChange):
     acciones: list[str] | None = Field(default=None, min_length=1, max_length=8)
+    motivo: Description | None = None
 
 
 class HistoricalBatch(Model):
@@ -109,9 +120,11 @@ def draft_rows(ctx):
 
 def versions(ctx, identifier, *, all_versions=False):
     version = ctx.tables["incidente_borrador_version"]
+    user = ctx.tables["usuario"]
     return (
         ctx.conn.execute(
-            select(version)
+            select(version, user.c.nombre_usuario.label("actor"))
+            .outerjoin(user, version.c.id_actor == user.c.id_usuario)
             .where(version.c.id_borrador == identifier)
             .order_by(version.c.version.desc())
             .limit(100 if all_versions else 1)
@@ -143,7 +156,7 @@ def verify_edit(ctx, job, body):
         or ctx.revision != body.revision_evaluacion
         or not valid_view(live, job.evidencia_sha256)
     ):
-        ctx.conflict("El borrador o su evidencia cambió. Actualice antes de continuar.")
+        ctx.conflict("La propuesta o su evidencia cambió. Actualice antes de continuar.")
     return rows[0], evidence_context(ctx.conn, ctx.tables, live)
 
 
@@ -157,7 +170,28 @@ def verified(ctx, plan, evidence):
     ctx.citations(plan.eventos)
 
 
-def audit_draft(ctx, operation, *, reason=None, identifier=None):
+def draft_action_candidates(ctx, plan, decisions):
+    if ctx.plan and (ctx.plan.estado != "en_respuesta" or ctx.header()["desactualizada"]):
+        return set()
+    reachable, candidates = set(), set()
+    for action in plan.acciones:
+        choice = decisions.get(action.clave, {})
+        if choice.get("estado") == "rechazada":
+            continue
+        if choice.get("id_accion"):
+            reachable.add(action.clave)
+        elif (
+            ctx.phase_allowed(action.fase)
+            and (not ctx.plan or action.fase not in ctx.plan.fases_no_aplicables)
+            and set(action.dependencias) <= reachable
+        ):
+            reachable.add(action.clave)
+            candidates.add(action.clave)
+    return candidates
+
+
+def audit_draft(ctx, operation, *, reason=None, identifier=None, version=None, changes=None):
+    edit = {"version": version, "cambios": changes} if version is not None else {}
     audit(
         ctx.conn,
         ctx.request,
@@ -166,20 +200,16 @@ def audit_draft(ctx, operation, *, reason=None, identifier=None):
         reason=ctx.safe(reason) if reason else str(ctx.id_incidente),
         request_id=str(identifier or ctx.id_incidente),
         revision=ctx.revision,
+        **edit,
     )
     notify_change(ctx.conn, ctx.sensors, "respuesta_incidentes", "incidentes")
-
-
-def suggested(people, role):
-    return next(
-        (person for person in people if role == "indistinto" or person["rol"] == role), None
-    )
 
 
 @router.get("")
 def list_drafts(id_incidente: UUID, request: Request):
     with request.app.state.engine.connect() as conn:
         ctx = context(conn, request, id_incidente)
+        require_admin(ctx.actor)
         return {
             "items": [state_view(ctx, job) for job in draft_rows(ctx)],
             "generacion_habilitada": enabled(),
@@ -190,18 +220,25 @@ def list_drafts(id_incidente: UUID, request: Request):
 def history(id_incidente: UUID, id_borrador: UUID, request: Request):
     with request.app.state.engine.begin() as conn:
         ctx = context(conn, request, id_incidente)
+        require_admin(ctx.actor)
         job = get_job(ctx, id_borrador, lock=False)
         data = state_view(ctx, job, history=True)
         if ctx.actor["rol"] == "administrador" and data["versiones"]:
             newest = data["versiones"][0]["propuesta"].get("plan")
             if newest:
-                people = workload(conn, ctx.tables, sensor_ids())
+                people, suggestions = draft_suggestions(conn, ctx.tables, sensor_ids(), job.id_borrador,
+                    newest["acciones"], data["versiones"][0]["decisiones"])
                 data["responsables"] = people
-                data["sugerencias"] = {
-                    item["clave"]: suggested(people, item["rol_sugerido"])
-                    for item in newest["acciones"]
-                }
+                data["sugerencias"] = suggestions
                 data["wip_disponible"] = wip_available(conn, ctx.tables, lock=False)
+                if data["vigente"] and job.estado == "disponible":
+                    view = view_for_job(conn, ctx.tables, id_incidente)
+                    if valid_view(view, job.evidencia_sha256):
+                        evidence = evidence_context(conn, ctx.tables, view)
+                        data["antecedentes"] = evidence["antecedentes"]
+                        data["acciones_aprobables"] = sorted(draft_action_candidates(
+                            ctx, DraftPlan.model_validate(newest), data["versiones"][0]["decisiones"]
+                        ))
         return data
 
 
@@ -212,7 +249,7 @@ def get_job(ctx, identifier, *, lock=True):
     )
     row = ctx.conn.execute(query.with_for_update() if lock else query).mappings().first()
     if row is None:
-        raise HTTPException(404, "Borrador no encontrado")
+        raise HTTPException(404, "Propuesta no encontrada")
     return row
 
 
@@ -244,10 +281,14 @@ def edit_draft(id_incidente: UUID, id_borrador: UUID, body: EditDraft, request: 
         ctx = administrative_context(conn, request, id_incidente)
         job = get_job(ctx, id_borrador)
         previous, evidence = verify_edit(ctx, job, body)
-        if not set(body.decisiones) <= {item.clave for item in body.plan.acciones}:
+        phases = {item.clave: item.fase for item in body.plan.acciones}
+        if not set(body.decisiones) <= phases.keys():
             raise HTTPException(422, "Revise las decisiones de las acciones incluidas")
-        if any(item.estado == "elegible" for item in body.decisiones.values()) and not ctx.eligible:
-            ctx.conflict("Confirme el incidente antes de aprobar acciones")
+        if any(
+            choice.estado == "elegible" and not ctx.phase_allowed(phases[key])
+            for key, choice in body.decisiones.items()
+        ):
+            ctx.conflict("La evaluación vigente no habilita la fase de una acción preseleccionada")
         clean = DraftResult.model_validate(
             ctx.safe(DraftResult(plan=body.plan).model_dump(mode="json"))
         )
@@ -268,7 +309,8 @@ def edit_draft(id_incidente: UUID, id_borrador: UUID, body: EditDraft, request: 
             raise HTTPException(
                 422, "El responsable debe estar activo, aprobado y tener acceso al incidente"
             )
-        decisions = {key: value.model_dump(mode="json") for key, value in body.decisiones.items()}
+        decisions = {key: {**value.model_dump(mode="json"), "motivo": value.motivo or EDIT_REASON}
+                     for key, value in body.decisiones.items()}
         for key, item in decisions.items():
             if (
                 key not in adopted
@@ -285,17 +327,20 @@ def edit_draft(id_incidente: UUID, id_borrador: UUID, body: EditDraft, request: 
                     admins=True,
                 )
         decisions.update(adopted)
+        version = previous.version + 1
+        proposal = clean.model_dump(mode="json")
         store_version(
             conn,
             ctx.tables,
             id_borrador,
-            previous.version + 1,
-            clean.model_dump(mode="json"),
+            version,
+            proposal,
             actor=ctx.actor_id,
-            reason=ctx.safe(body.motivo),
+            reason=EDIT_REASON,
             decisions=ctx.safe(decisions),
         )
-        audit_draft(ctx, "editar", reason=body.motivo, identifier=id_borrador)
+        audit_draft(ctx, "editar", reason=EDIT_REASON, identifier=id_borrador,
+                    version=version, changes=edit_changes(previous, proposal, decisions))
         return state_view(ctx, job)
 
 
@@ -332,10 +377,7 @@ def materialize(ctx, job, item, dependencies, reason):
     legacy = {"id_salvaguarda": item.antecedente, "eventos": item.eventos}
     key = "borrador:" + digest([item.fase, " ".join(item.medida.casefold().split())])
     if item.antecedente:
-        safeguards = ctx.tables["salvaguarda"]
-        legacy["estado_anterior"] = ctx.conn.scalar(
-            select(safeguards.c.estado).where(safeguards.c.id_salvaguarda == UUID(item.antecedente))
-        )
+        legacy.update(legacy_provenance(ctx.conn, ctx.tables, UUID(item.antecedente)))
         key = "salvaguarda:" + item.antecedente
     previous = (
         ctx.conn.execute(
@@ -357,12 +399,12 @@ def materialize(ctx, job, item, dependencies, reason):
     if previous:
         if previous.estado in {"cancelada", "rechazada"}:
             ctx.conflict(
-                "Una acción equivalente fue rechazada o cancelada. Revise el borrador.", previous
+                "Una acción equivalente fue rechazada o cancelada. Revise la propuesta.", previous
             )
         pinned = (previous.procedencia or {}).get("dependencias", [])
         if set(pinned) != set(dependencies) and dependencies:
             ctx.conflict(
-                "La acción existente tiene dependencias distintas. Revise el borrador.", previous
+                "La acción existente tiene dependencias distintas. Revise la propuesta.", previous
             )
         return previous, False
     return add_action(
@@ -396,8 +438,10 @@ def approve_draft(id_incidente: UUID, id_borrador: UUID, body: ApproveDraft, req
         ctx = administrative_context(conn, request, id_incidente)
         job = get_job(ctx, id_borrador)
         previous, evidence = verify_edit(ctx, job, body)
-        if not ctx.eligible:
-            ctx.conflict("Confirme el incidente antes de activar el plan")
+        reason = body.motivo or "Aprobación de actuaciones de la propuesta"
+        preliminary = ctx.preliminary_eligible
+        if not ctx.eligible and not preliminary:
+            ctx.conflict("La evaluación vigente no autoriza la aprobación de actuaciones")
         plan = DraftResult.model_validate(previous.propuesta).plan
         verified(ctx, plan, evidence)
         prior = previous.decisiones
@@ -409,17 +453,18 @@ def approve_draft(id_incidente: UUID, id_borrador: UUID, body: ApproveDraft, req
         adopted = {
             key: UUID(item["id_accion"]) for key, item in prior.items() if item.get("id_accion")
         }
-        selected = (set(body.acciones) if body.acciones else candidates) - adopted.keys()
+        approvable = draft_action_candidates(ctx, plan, prior)
+        default_selection = approvable if preliminary else candidates
+        selected = (set(body.acciones) if body.acciones else default_selection) - adopted.keys()
         resolved = selected | adopted.keys()
-        if (
-            not selected
-            or not resolved <= candidates
-            or any(
-                not set(item.dependencias) <= resolved
-                for item in plan.acciones
-                if item.clave in selected
-            )
+        if not selected or not resolved <= candidates or not selected <= approvable or any(
+            not set(item.dependencias) <= resolved for item in plan.acciones if item.clave in selected
         ):
+            if preliminary and any(
+                item.clave in selected and not ctx.phase_allowed(item.fase)
+                for item in plan.acciones
+            ):
+                ctx.conflict("Esta fase requiere un incidente confirmado y un plan autorizado")
             raise HTTPException(422, "Seleccione acciones elegibles e incluya sus dependencias")
         if ctx.plan is None:
             open_plan(
@@ -430,6 +475,7 @@ def approve_draft(id_incidente: UUID, id_borrador: UUID, body: ApproveDraft, req
                     alcance=plan.alcance,
                     criterio_cierre=plan.criterio_cierre,
                 ),
+                preliminary=preliminary,
             )
             ctx.change_plan(
                 origen="historica" if job.historico else "llm",
@@ -437,19 +483,24 @@ def approve_draft(id_incidente: UUID, id_borrador: UUID, body: ApproveDraft, req
                     {
                         **plan.model_dump(mode="json", exclude={"acciones"}),
                         "id_borrador": str(id_borrador),
+                        **({"investigacion_preliminar": True} if preliminary else {}),
                     }
                 ),
             )
         else:
             ctx.check(
-                Change(
+                VersionedChange(
                     revision_evaluacion=ctx.revision,
                     revision_esperada=ctx.plan.revision_respuesta,
-                    motivo=body.motivo,
-                )
+                ),
+                allow_preliminary=preliminary,
             )
             active_plan(ctx)
+        people, suggestions = draft_suggestions(conn, ctx.tables, sensor_ids(), job.id_borrador,
+            [item.model_dump(mode="json") for item in plan.acciones], prior)
+        eligible_people_ids = {str(person["id_usuario"]) for person in people}
         stored = dict(adopted)
+        approvals = []
         for item in plan.acciones:
             if item.clave not in selected:
                 continue
@@ -457,22 +508,21 @@ def approve_draft(id_incidente: UUID, id_borrador: UUID, body: ApproveDraft, req
             if any(row.estado in {"rechazada", "cancelada"} for row in predecessor):
                 ctx.conflict("Revise las dependencias rechazadas o canceladas")
             row, created = materialize(
-                ctx, job, item, [str(row.id_accion) for row in predecessor], body.motivo
+                ctx, job, item, [str(row.id_accion) for row in predecessor], reason
             )
             stored[item.clave] = row.id_accion
             if row.estado != "propuesta":
                 continue
             manual = prior.get(item.clave, {}).get("id_responsable")
-            people = workload(conn, ctx.tables, sensor_ids())
-            if manual and not any(str(person["id_usuario"]) == manual for person in people):
+            if manual and manual not in eligible_people_ids:
                 raise HTTPException(422, "Actualice el responsable. Su cuenta ya no es elegible.")
-            person = suggested(people, item.rol_sugerido)
+            person = suggestions.get(item.clave)
             chosen = (
                 UUID(manual)
                 if manual
                 else (person["id_usuario"] if person and not row.id_responsable else None)
             )
-            fields = {"revision_evaluacion": ctx.revision, "motivo": body.motivo}
+            fields = {"revision_evaluacion": ctx.revision, "motivo": reason}
             due = today_local() + timedelta(days=item.plazo_dias)
             if chosen or created:
                 if chosen:
@@ -490,13 +540,14 @@ def approve_draft(id_incidente: UUID, id_borrador: UUID, body: ApproveDraft, req
                     row = ctx.action(updated["id_accion"])
                 elif created:
                     row = update_action(ctx, row, vence_en=due)
-            action_transition(
+            approved = action_transition(
                 ctx,
                 row,
                 ActionTransition(
                     **fields, revision_esperada=row.revision_accion, operacion="aprobar"
                 ),
             )
+            approvals.append((item.clave, row, approved))
         decisions = {
             **prior,
             **{
@@ -511,17 +562,25 @@ def approve_draft(id_incidente: UUID, id_borrador: UUID, body: ApproveDraft, req
             previous.version + 1,
             previous.propuesta,
             actor=ctx.actor_id,
-            reason=ctx.safe(body.motivo),
+            reason=ctx.safe(reason),
             decisions=decisions,
         )
         if resolved == candidates:
             change_draft(ctx, job, "aprobado")
+        names = user_names(conn, ctx.tables, {row.id_responsable for _, row, _ in approvals if row.id_responsable})
         ctx.record(
             "importar_borrador",
-            body.motivo,
-            {"id_borrador": str(id_borrador), "acciones": sorted(selected)},
+            reason,
+            {"id_borrador": str(id_borrador), "acciones": sorted(selected),
+             "actuaciones_aprobadas": [
+                 {"clave": key, "id_accion": str(row.id_accion), "medida": row.medida,
+                  "id_responsable": str(row.id_responsable) if row.id_responsable else None,
+                  "responsable": names.get(row.id_responsable),
+                  "estado_anterior": row.estado, "estado": approved["estado"]}
+                 for key, row, approved in approvals
+             ]},
         )
-        audit_draft(ctx, "aprobar", reason=body.motivo, identifier=id_borrador)
+        audit_draft(ctx, "aprobar", reason=reason, identifier=id_borrador)
         return {"acciones": stored, "plan": ctx.view()}
 
 
@@ -609,7 +668,8 @@ def inbox(request: Request, pagina: int = 1):
     tables = request.app.state.tables
     notices = tables["incidente_aviso"]
     user = request.state.user["id_usuario"]
-    scope = visible_notices(tables, sensor_ids(), user)
+    scope = (*visible_notices(tables, sensor_ids(), user),
+             *action_notice_visibility(tables, request.state.user), single_draft_notice(tables))
     with request.app.state.engine.connect() as conn:
         unread = conn.scalar(
             select(func.count()).select_from(notices).where(*scope, notices.c.leido_en.is_(None))
@@ -643,9 +703,11 @@ def read_notices(request, identifier=None):
     tables = request.app.state.tables
     notices = tables["incidente_aviso"]
     with request.app.state.engine.begin() as conn:
-        user = eligible_actor(conn, request)["id_usuario"]
+        actor = eligible_actor(conn, request)
+        user = actor["id_usuario"]
         query = notices.update().where(
-            *visible_notices(tables, sensor_ids(), user), notices.c.leido_en.is_(None)
+            *visible_notices(tables, sensor_ids(), user), *action_notice_visibility(tables, actor),
+            notices.c.leido_en.is_(None)
         )
         if identifier:
             query = query.where(notices.c.id_aviso == identifier)

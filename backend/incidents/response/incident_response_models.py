@@ -2,13 +2,14 @@ from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=200)]
 Description = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=8, max_length=2000)
 ]
 EventId = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,18}$")]
+MAX_ACTION_EVENTS = 20
 Revision = Annotated[int, Field(strict=True, ge=1, le=2147483647)]
 Phase = Literal[
     "investigacion", "contencion", "erradicacion", "recuperacion", "mitigacion", "verificacion"
@@ -69,8 +70,11 @@ class EvaluationChange(Model):
     revision_evaluacion: Revision
 
 
-class Change(EvaluationChange):
+class VersionedChange(EvaluationChange):
     revision_esperada: Revision
+
+
+class Change(VersionedChange):
     motivo: Description
 
 
@@ -109,7 +113,7 @@ class ActionInput(Proposal, Change):
     prioridad: Priority = "media"
 
 
-class ActionTransition(Change):
+class ActionTransition(VersionedChange):
     operacion: Literal[
         "asignar",
         "aprobar",
@@ -121,11 +125,22 @@ class ActionTransition(Change):
         "devolver",
         "cancelar",
     ]
+    motivo: Description | None = None
     id_responsable: UUID | None = None
     vence_en: date | None = None
     resultado: Description | None = None
     referencia: Description | None = None
-    eventos: list[EventId] = Field(default_factory=list, max_length=20)
+    eventos: list[EventId] = Field(default_factory=list, max_length=MAX_ACTION_EVENTS)
+
+    @model_validator(mode="after")
+    def operation_requirements(self):
+        if self.operacion in {"rechazar", "devolver", "cancelar"} and not self.motivo:
+            raise ValueError("Indique la justificación de la operación")
+        if self.operacion in {"avanzar", "ejecutar", "verificar"} and not self.resultado:
+            raise ValueError("Indique la descripción del avance o el resultado de la operación")
+        if self.operacion == "ejecutar" and not (self.referencia or self.eventos):
+            raise ValueError("Indique una referencia verificable o cite un evento")
+        return self
 
 
 class ImportProposal(Change):

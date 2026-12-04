@@ -54,7 +54,7 @@ test('automatic MITRE mappings are identified independently of historical and ma
   assert.equal(mappingClassificationLabel({estado_revision:'pendiente',rag_procedencia}), 'Identificada automáticamente')
   assert.equal(mappingClassificationLabel({estado_revision:'pendiente'}), 'Histórico · pendiente de revisión')
   assert.equal(mappingClassificationLabel({estado_revision:'descartado',rag_procedencia}), 'Descartada por revisión')
-  assert.equal(mitreGradeLabels.resultado_en_honeypot, 'Resultado observado en el honeypot')
+  assert.equal(mitreGradeLabels.resultado_en_honeypot, 'Resultado observado en el sistema monitoreado')
   assert.deepEqual(reportEventIds('#9234567890123456, #12'), ['9234567890123456','12'])
   assert.deepEqual(reportEventIds('Sin citas verificables'), [])
 })

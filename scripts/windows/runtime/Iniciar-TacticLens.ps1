@@ -49,7 +49,7 @@ if ($pgService.Status -ne 'Running') {
     Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile -Command "Start-Service postgresql-x64-18"' -Wait
     if ((Get-Service postgresql-x64-18).Status -ne 'Running') {throw 'PostgreSQL no inicio'}
 }
-& $python -m scripts.transfer.portability check --model
+& $python -m scripts.transfer.portability check --model --project-env
 if ($LASTEXITCODE -ne 0) {throw 'Base/modelo/configuracion no preparados; revise MIGRACION_NUEVA_PC.md. No se migra automaticamente.'}
 if ($SoloComprobar) {Write-Host 'Configuracion y base local listas. No se iniciaron procesos.'; exit 0}
 New-Item -ItemType Directory -Force -Path $stateDir | Out-Null

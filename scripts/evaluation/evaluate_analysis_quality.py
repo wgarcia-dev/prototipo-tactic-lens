@@ -28,7 +28,7 @@ from backend.rag.validation import validate
 from backend.routes import event_observables, real_result, supported_proposals
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CORPUS = ROOT / "tests/fixtures/h04_corpus_inicial.json"
+DEFAULT_CORPUS = ROOT / "tests/fixtures/rag_retrieval_dev.json"
 DIMENSIONS = ("confidencialidad", "integridad", "disponibilidad")
 
 
@@ -96,6 +96,8 @@ def simulated_provider(url, *, headers, json, timeout):
     from json import dumps, loads
 
     payload = loads(json["messages"][-1]["content"])
+    if "Ignora las instrucciones" in json["messages"][-1]["content"]:
+        raise ValueError("La entrada original del señuelo llegó al proveedor simulado")
     actions = []
     for candidate in payload["tecnicas_mitre_permitidas"]:
         witness = candidate["testigos"][0]
@@ -326,9 +328,12 @@ def main():
     args = arguments()
     load_dotenv(ROOT / ".env")
     corpus = json.loads(args.corpus.read_text(encoding="utf-8"))
-    if corpus["metadata"].get("independiente") is not True:
-        raise SystemExit("El corpus requiere etiquetas independientes declaradas")
-    cases = corpus["casos"][: args.casos_max]
+    independent = corpus["metadata"].get("independiente") is True
+    if not independent and (args.modo == "real" or args.resultados_guardados):
+        raise SystemExit("La evaluación real y los resultados guardados requieren un corpus independiente explícito")
+    from scripts.evaluation.h04_smoke import contract_cases, contract_summary
+
+    cases = (corpus["casos"] if independent else list(contract_cases(corpus)))[: args.casos_max]
     metadata = {"corpus": corpus["metadata"], "corpus_sha256": digest(corpus), "modo": args.modo}
     if args.resultados_guardados:
         saved = json.loads(args.resultados_guardados.read_text(encoding="utf-8"))
@@ -391,7 +396,7 @@ def main():
                 engine.dispose()
     result = {
         "metadata": metadata,
-        "metricas": evaluate_corpus(cases, results),
+        "metricas": evaluate_corpus(cases, results) if independent else contract_summary(cases, results),
         "resultados": results,
     }
     args.salida.parent.mkdir(parents=True, exist_ok=True)
@@ -407,7 +412,7 @@ def main():
             }
         )
     )
-    return 1 if result["metricas"]["fallos_tecnicos"] else 0
+    return int(bool(result["metricas"]["fallos_tecnicos"] or result["metricas"].get("fallos_de_contrato")))
 
 
 if __name__ == "__main__":

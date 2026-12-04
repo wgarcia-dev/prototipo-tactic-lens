@@ -438,6 +438,7 @@ def main():
     check_p = sub.add_parser("check")
     check_p.add_argument("--database")
     check_p.add_argument("--model", action="store_true")
+    check_p.add_argument("--project-env", action="store_true")
     sub.add_parser("prerequisites")
     backup_p = sub.add_parser("backup")
     backup_p.add_argument("--directory", type=Path, required=True)
@@ -449,8 +450,13 @@ def main():
     verify_p.add_argument("--manifest", type=Path, required=True)
     verify_p.add_argument("--database", required=True)
     args = p.parse_args()
-    load_dotenv(ROOT / ".env")
     try:
+        if args.action == "check" and args.project_env:
+            from scripts.runtime.local_environment import load_local_environment
+
+            load_local_environment()
+        else:
+            load_dotenv(ROOT / ".env")
         if args.action == "check":
             result = check(args.database, args.model)
         elif args.action == "prerequisites":

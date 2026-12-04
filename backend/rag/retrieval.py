@@ -56,7 +56,7 @@ def ready_embeddings(conn, catalog_id):
     return str(model_id)
 
 
-def search(engine, query, k=12, encode=None, priority=()):
+def search(engine, query, k=12, encode=None, priority=(), *, include_rankings=False):
     k = max(1, min(int(k), 40))
     vector = encode([query])[0] if encode else query_vector(query)
     if len(vector) != 384:
@@ -180,7 +180,7 @@ def search(engine, query, k=12, encode=None, priority=()):
             item["definicion"] = item.pop("descripcion")[:7000]
             item["puntuacion_hibrida"] = round(item["puntuacion_hibrida"], 7)
             item["tacticas"] = tactics[item["codigo_tecnica"]]
-    return {
+    result = {
         "catalogo": catalog,
         "modelo": {
             "nombre": MODEL,
@@ -190,6 +190,13 @@ def search(engine, query, k=12, encode=None, priority=()):
         },
         "resultados": selected,
     }
+    if include_rankings:
+        result["rangos_independientes"] = {
+            "vectorial": [row.codigo_tecnica for row in dense],
+            "lexico": [row.codigo_tecnica for row in lexical],
+            "hibrido": [row["codigo_tecnica"] for row in selected],
+        }
+    return result
 
 
 def select_candidates(candidates, limit=24):

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
+from backend.analysis.presentation import report_presentation
 from backend.incidents.response import (
     incident_response_recommendations as llm,
     incident_response_report as reports,
@@ -13,6 +14,9 @@ from backend.incidents.response import (
 from backend.api import local_only, sensor_ids
 from backend.auth.store import audit
 from backend.storage.db_access import RESPONSE_GRANTS
+from backend.incidents.response.action_access import action_provenance, action_visibility
+from backend.incidents.response.action_evidence_views import history_events, selectable_events
+from backend.incidents.response.action_execution import latest_execution
 from backend.incidents.incident_notices import workload
 from backend.incidents.response.incident_response import (
     ResponseContext,
@@ -20,6 +24,7 @@ from backend.incidents.response.incident_response import (
     active_plan,
     add_action,
     eligible_actor,
+    legacy_provenance,
     open_plan,
     require_admin,
     review_plan,
@@ -107,6 +112,7 @@ def user_names(conn, tables, ids):
 
 def action_view(ctx, row, names):
     item = {key: value for key, value in row.items() if key != "clave_origen"}
+    item["procedencia"] = action_provenance(row, ctx.actor)
     source = (
         "historica"
         if row.origen in {"salvaguarda", "analisis"}
@@ -131,6 +137,8 @@ def action_view(ctx, row, names):
             "estado_respuesta": ctx.plan.estado,
             "revision_evaluacion_actual": ctx.revision,
             "desactualizada": ctx.header()["desactualizada"],
+            "investigacion_preliminar": ctx.preliminary_plan,
+            "bloqueada_por_alcance": ctx.restricted_action(row.fase),
         }
     )
 
@@ -157,7 +165,7 @@ def list_actions(
         if ctx.plan is None:
             return {"items": [], "cursor": None}
         visible[id_incidente] = ctx
-    query = select(actions)
+    query = select(actions).where(*action_visibility(actions, request.state.user))
     if id_incidente:
         query = query.where(actions.c.id_incidente == id_incidente)
     if estado:
@@ -294,21 +302,28 @@ def get_action(id_incidente: UUID, id_accion: UUID, request: Request):
             .mappings()
             .all()
         )
-        names = user_names(conn, ctx.tables, {row.id_responsable} if row.id_responsable else set())
+        execution = latest_execution(ctx, id_accion) if row.estado in {"ejecutada", "verificada"} else None
+        users = {row.id_responsable}
+        if execution:
+            users.update((execution.responsible, execution.change.id_actor))
+        names = user_names(conn, ctx.tables, users - {None})
         return {
             **action_view(ctx, row, names),
-            "evidencia": ctx.safe(
-                [
-                    {
-                        **item,
-                        "id_evidencia": str(item.id_evidencia),
-                        "id_evento": str(item.id_evento) if item.id_evento else None,
-                    }
-                    for item in values[:100]
-                ]
-            ),
+            "evidencia": ctx.safe([action_evidence(item) for item in values[:100]]),
             "hay_mas_evidencia": len(values) > 100,
+            "ejecucion": ctx.safe({
+                "resultado": execution.result,
+                "fecha": execution.change.creado_en,
+                "responsable": names.get(execution.responsible),
+                "documentado_por": names.get(execution.change.id_actor),
+                "evidencia": [action_evidence(item) for item in execution.evidence],
+            }) if execution else None,
         }
+
+
+def action_evidence(item):
+    return {**item, "id_evidencia": str(item.id_evidencia),
+            "id_evento": str(item.id_evento) if item.id_evento else None}
 
 
 @router.post("/acciones/{id_accion}/transiciones")
@@ -316,6 +331,13 @@ def change_action(id_incidente: UUID, id_accion: UUID, body: ActionTransition, r
     with request.app.state.engine.begin() as conn:
         ctx = context(conn, request, id_incidente, write=True)
         return action_transition(ctx, ctx.action(id_accion), body)
+
+
+@router.get("/acciones/{id_accion}/eventos-citables")
+def action_events(id_incidente: UUID, id_accion: UUID, request: Request):
+    with request.app.state.engine.connect() as conn:
+        ctx = context(conn, request, id_incidente)
+        return selectable_events(ctx, ctx.action(id_accion))
 
 
 def source_proposals(ctx):
@@ -355,6 +377,21 @@ def antecedents(id_incidente: UUID, request: Request):
     with request.app.state.engine.connect() as conn:
         ctx = context(conn, request, id_incidente)
         items = source_proposals(ctx)
+        safeguards, users, actions = (ctx.tables[key] for key in ("salvaguarda", "usuario", "incidente_accion"))
+        identifiers = {item["id_salvaguarda"] for item in items[:100] if item["id_salvaguarda"]}
+        originals = {row.id_salvaguarda: dict(row) for row in conn.execute(select(
+            safeguards.c.id_salvaguarda, safeguards.c.codigo, safeguards.c.estado,
+            users.c.nombre_usuario.label("responsable"),
+        ).select_from(safeguards.outerjoin(users, safeguards.c.id_responsable == users.c.id_usuario))
+            .where(safeguards.c.id_salvaguarda.in_(identifiers))).mappings()}
+        source = actions.c.procedencia["id_salvaguarda"].astext
+        linked = {row.salvaguarda: row.id_accion for row in conn.execute(select(source.label("salvaguarda"), actions.c.id_accion)
+            .where(actions.c.id_incidente == id_incidente, source.in_(map(str, identifiers)),
+                   *action_visibility(actions, ctx.actor)))}
+        for item in items[:100]:
+            identifier = item["id_salvaguarda"]
+            item["original"] = originals.get(identifier)
+            item["id_accion_vinculada"] = linked.get(str(identifier))
         return {"items": ctx.safe(items[:100]), "omitidos": max(0, len(items) - 100)}
 
 
@@ -403,15 +440,8 @@ def import_proposal(id_incidente: UUID, body: ImportProposal, request: Request):
             "id_salvaguarda": str(source["id_salvaguarda"]) if source["id_salvaguarda"] else None,
         }
         if from_legacy:
-            historical = ctx.tables["salvaguarda"]
-            provenance.update(
-                estado_anterior=conn.scalar(
-                    select(historical.c.estado).where(
-                        historical.c.id_salvaguarda == source["id_salvaguarda"]
-                    )
-                ),
-                eventos=proposal.eventos,
-            )
+            provenance.update(legacy_provenance(conn, ctx.tables, source["id_salvaguarda"]))
+            provenance["eventos"] = proposal.eventos
         key = (
             "salvaguarda:" + provenance["id_salvaguarda"]
             if provenance["id_salvaguarda"]
@@ -445,18 +475,29 @@ def get_history(
         if before is not None:
             query = query.where(history.c.id_cambio < before)
         if id_accion:
+            ctx.action(id_accion)
             query = query.where(history.c.id_accion == id_accion)
+        if ctx.actor["rol"] != "administrador":
+            query = query.where(history.c.id_accion.in_(ctx.visible_action_ids()))
         rows = (
             conn.execute(query.order_by(history.c.id_cambio.desc()).limit(limite + 1))
             .mappings()
             .all()
         )
-        names = user_names(conn, ctx.tables, {row.id_actor for row in rows})
+        page = rows[:limite]
+        names = user_names(conn, ctx.tables, {row.id_actor for row in page})
+        links = history_events(ctx, page)
+        actions = ctx.tables["incidente_accion"]
+        action_ids = {row.id_accion for row in page if row.id_accion}
+        labels = dict(conn.execute(select(actions.c.id_accion, actions.c.medida).where(
+            actions.c.id_accion.in_(action_ids), *action_visibility(actions, ctx.actor),
+        )).all()) if action_ids else {}
         return {
             "items": ctx.safe(
                 [
-                    {**row, "id_cambio": str(row.id_cambio), "actor": names.get(row.id_actor)}
-                    for row in rows[:limite]
+                    {**row, "id_cambio": str(row.id_cambio), "actor": names.get(row.id_actor),
+                     "actuacion": labels.get(row.id_accion), "eventos_citados": links[row.id_cambio]}
+                    for row in page
                 ]
             ),
             "cursor": str(rows[limite - 1].id_cambio) if len(rows) > limite else None,
@@ -491,6 +532,7 @@ def recommend(
 def get_recommendations(id_incidente: UUID, id_lote: UUID, request: Request):
     with request.app.state.engine.connect() as conn:
         ctx = context(conn, request, id_incidente)
+        require_admin(ctx.actor)
         return llm.public_lot(ctx, llm.find_lot(ctx, id_lote))
 
 
@@ -498,6 +540,7 @@ def get_recommendations(id_incidente: UUID, id_lote: UUID, request: Request):
 def recent_recommendations(id_incidente: UUID, request: Request):
     with request.app.state.engine.connect() as conn:
         ctx = context(conn, request, id_incidente)
+        require_admin(ctx.actor)
         ctx.has_plan()
         lots = ctx.tables["incidente_recomendacion_lote"]
         rows = conn.execute(
@@ -528,7 +571,7 @@ def report(
         request.app.state.auth_settings, document, ctx.actor_id, snapshot
     )
     return (
-        {**finalized, "snapshot": token}
+        {**report_presentation(finalized), "snapshot": token}
         if formato == "json"
         else reports.export(finalized, formato)
     )

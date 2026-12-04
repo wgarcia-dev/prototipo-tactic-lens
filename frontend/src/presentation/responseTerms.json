@@ -1,0 +1,14 @@
+[
+  ["\\bprototipo (?:académico|de tesis)\\b", "plataforma de inteligencia de amenazas"],
+  ["\\bdel(?=\\s+borrador\\b)", "de la"],
+  ["\\bal(?=\\s+borrador\\b)", "a la"],
+  ["\\bel(?=\\s+borrador\\b)", "la"],
+  ["\\bun(?=\\s+borrador\\b)", "una"],
+  ["\\blos(?=\\s+borradores\\b)", "las"],
+  ["\\bborrador generado\\b", "propuesta generada"],
+  ["\\bborrador aprobado\\b", "propuesta aprobada"],
+  ["\\bborrador rechazado\\b", "propuesta rechazada"],
+  ["\\bborrador histórico\\b", "propuesta histórica"],
+  ["(?<![/:])\\bborradores\\b(?![/#?])", "propuestas"],
+  ["(?<![/:])\\bborrador\\b(?![/#?])", "propuesta"]
+]

@@ -251,7 +251,10 @@ def publish(conn, tables, incident_id, revision, fields, evidence, sids):
         .values(revision_actual=revision, actualizado_en=func.clock_timestamp())
     )
     sensors = {row.id_honeypot for row in sensor_rows}
-    notify_change(conn, sensors, "incidentes", "respuesta_incidentes")
+    notify_change(conn, sensors, "incidentes")
+    from backend.incidents.response.action_access import notify_response
+
+    notify_response(conn, tables, sensors, incident_id)
     if "incidente_aviso" in tables:
         from backend.incidents.automation.incident_automation import on_evaluation
 
@@ -442,6 +445,15 @@ def register_analysis(
         if manual:
             raise HTTPException(404, "Análisis completado no encontrado")
         return None
+    if manual:
+        registered = tables["incidente_analisis"]
+        incident_id = conn.scalar(
+            select(registered.c.id_incidente).where(registered.c.id_analisis == analysis_id)
+        )
+        if incident_id:
+            if not lock_incident(conn, tables, sensors, incident_id):
+                raise HTTPException(404, "Incidente fuera del alcance autorizado")
+            return incident_id
     payload = source.resultado_estructurado or {}
     assessment = _automatic_projection(payload, analysis_id, source.modalidad)
     if not manual and not (

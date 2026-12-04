@@ -40,17 +40,23 @@ def assemble(ctx):
             "usuario",
         )
     )
+    queries = [select(table).where(table.c.id_respuesta == plan.id_respuesta)
+               for table in (action, evidence, history)]
+    if ctx.actor["rol"] != "administrador":
+        visible = ctx.visible_action_ids()
+        queries = [query.where(table.c.id_accion.in_(visible))
+                   for table, query in zip((action, evidence, history), queries)]
     actions, action_count = limited(
-        ctx.conn, select(action).where(action.c.id_respuesta == plan.id_respuesta), action.c.orden
+        ctx.conn, queries[0], action.c.orden
     )
     citations, citation_count = limited(
         ctx.conn,
-        select(evidence).where(evidence.c.id_respuesta == plan.id_respuesta),
+        queries[1],
         evidence.c.id_evidencia,
     )
     changes, history_count = limited(
         ctx.conn,
-        select(history).where(history.c.id_respuesta == plan.id_respuesta),
+        queries[2],
         history.c.id_cambio.desc(),
     )
     actor_ids = {c.id_actor for c in changes} | {
@@ -213,7 +219,9 @@ def assemble(ctx):
             "revision_respuesta": plan.revision_respuesta,
             "revision_plan": plan.revision_plan,
             "revision_evaluacion_actual": ctx.revision,
-            "title": "Respuesta a incidente · " + evaluation.titulo,
+            "title": (
+                "Investigación preliminar · " if ctx.preliminary_plan else "Respuesta a incidente · "
+            ) + evaluation.titulo,
             "reference": str(ctx.id_incidente),
             "status": plan.estado
             + (" · Plan desactualizado" if ctx.header()["desactualizada"] else ""),

@@ -21,7 +21,7 @@ export function allowedMoves(task:Task, admin:boolean, userId?:string):Stage[] {
   return task.estado==='pendiente' ? ['en_desarrollo'] : ['realizada']
 }
 
-export function BoardDrawer({title,onClose,children}: {title:string;onClose:()=>void;children:ReactNode}) {
+export function BoardDrawer({title,onClose,children,className=''}: {title:string;onClose:()=>void;children:ReactNode;className?:string}) {
   const ref = useRef<HTMLDialogElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const id = useId()
@@ -35,7 +35,7 @@ export function BoardDrawer({title,onClose,children}: {title:string;onClose:()=>
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus({preventScroll:true})
     }
   },[])
-  return <dialog ref={ref} className="safeguard-drawer panel" aria-labelledby={id}
+  return <dialog ref={ref} className={`safeguard-drawer panel ${className}`} aria-labelledby={id}
     onCancel={event=>{event.preventDefault();onClose()}}>
     <header className="safeguard-drawer-header"><h2 id={id} className="font-semibold text-lg">{title}</h2>
       <button ref={closeButton} className="btn-secondary shrink-0" onClick={onClose}>Cerrar</button></header>

@@ -2,14 +2,15 @@
 
 import os
 from pathlib import Path
-from dotenv import load_dotenv
 import uvicorn
+
+from scripts.runtime.local_environment import load_local_environment
 
 
 def main():
     root = Path(__file__).resolve().parents[2]
     os.chdir(root)
-    load_dotenv(root / ".env")
+    load_local_environment()
     for key in ("INGEST_TRANSPORT", "INGEST_DEMO_LOCAL_IP", "INGEST_DEMO_UBUNTU_IP"):
         os.environ.pop(key, None)
     uvicorn.run(

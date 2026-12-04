@@ -27,6 +27,7 @@ export type Citation = {id_evento:string;id_sesion:string;id_analisis:string|nul
 export type Evaluation = {decision:string;titulo:string;resumen:string;severidad:string|null;evidencias:Citation[]}
 export type Plan = {
   id_incidente:string;id_respuesta:string|null;estado:keyof typeof planStates;elegible:boolean;desactualizada:boolean;
+  investigacion_preliminar?:boolean;fases_preliminares_aprobables?:Phase[];
   revision_respuesta:number|null;revision_plan:number|null;revision_evaluacion_actual:number;evaluacion:Evaluation;
   objetivo?:string;alcance?:string;criterio_cierre?:string;id_responsable?:string|null;
   borrador?:{objetivo:string;alcance:string;criterio_cierre:string;eventos:string[]}|null;
@@ -36,26 +37,34 @@ export type Plan = {
     segundos_desde_identificacion?:number|null;listo_resolver?:boolean;listo_cerrar?:boolean};
 }
 export type Evidence = {id_evidencia:string;id_evento:string|null;id_sesion:string|null;tipo:string;referencia:string|null}
+export type Execution = {resultado:string|null;fecha:string;responsable:string|null;documentado_por:string|null;evidencia:Evidence[]}
+export type CitedEvent = {id_evento:string;id_sesion:string;tipo_evento:string;fecha_hora:string}
 export type Action = {
   id_accion:string;id_incidente:string;incidente_titulo:string;fase:Phase;estado:ActionState;medida:string;objetivo:string;
   justificacion:string;criterio_verificacion:string;id_responsable:string|null;responsable:string|null;vence_en:string|null;
   revision_accion:number;revision_validada:number;revision_evaluacion_actual:number;
   estado_respuesta:keyof typeof planStates;desactualizada:boolean;evidencia?:Evidence[];hay_mas_evidencia?:boolean;
+  ejecucion?:Execution|null;
+  investigacion_preliminar?:boolean;bloqueada_por_alcance?:boolean;
   codigo_incidente?:string;codigo_accion?:string;prioridad?:keyof typeof priorities;origen_plan?:keyof typeof origins;
   vencida?:boolean;procedencia?:{descripcion?:string;resultado_esperado?:string;mitre?:string[];dependencias?:string[]};
 }
-export type History = {id_cambio:string;id_accion:string|null;operacion:string;motivo:string;actor:string;
-  creado_en:string;revision_evaluacion:number;detalle:Record<string,unknown>}
+export type History = {id_cambio:string;id_accion:string|null;operacion:string;motivo:string;actor:string|null;
+  creado_en:string;revision_evaluacion:number;detalle:Record<string,unknown>;eventos_citados?:CitedEvent[];actuacion?:string|null}
 export type Person = {id_usuario:string;nombre_usuario:string;carga?:number;en_curso?:number}
 export type Page<T> = {items:T[];cursor:string|null}
 export type Config = {wip_activo:boolean;limite_wip:number;revision_config:number;
   automatizacion_disponible?:boolean;generacion_habilitada?:boolean}
 export type Lot = {id_lote:string;estado:string;error_codigo:string|null;resultado:{acciones:string[];abstencion:string|null}|null}
 export type Antecedent = {id_analisis:string;posicion:number;id_salvaguarda:string|null;
-  importable:boolean;recomendacion:{salvaguarda?:string;objetivo?:string}}
+  importable:boolean;id_accion_vinculada?:string|null;original?:{codigo:number;estado:string;responsable:string|null}|null;
+  recomendacion:{salvaguarda?:string;objetivo?:string;validacion?:string;eventos?:Array<string|number>}}
 
 export function available(action:Action, admin:boolean, actor?:string):Operation[] {
   if(action.estado_respuesta!=='en_respuesta'||laneOf(action.estado)==='finalizadas')return []
+  if(action.bloqueada_por_alcance||action.investigacion_preliminar&&
+    (action.desactualizada||action.revision_validada!==action.revision_evaluacion_actual))
+    return admin?['cancelar']:[]
   const canExecute=admin||!!actor&&action.id_responsable===actor
   if(action.desactualizada||action.revision_validada!==action.revision_evaluacion_actual)
     return [...(action.estado==='en_curso'&&canExecute?['avanzar','ejecutar'] as const:[]),...(admin?['cancelar'] as const:[])]

@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
-import {api} from '../../auth/client'
+import {api} from '../../presentation/analysisApi'
 import {useAuth} from '../../auth/context'
 
 type Candidate={codigo_tecnica:string,nombre:string,definicion:string,observabilidad:string,puntuacion_hibrida:number,tacticas:{codigo_tactica:string,nombre:string}[]}

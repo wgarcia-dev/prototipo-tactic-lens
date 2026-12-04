@@ -63,11 +63,21 @@ test('analyzing loads the returned persisted result without requesting RAG candi
 test('versioned summary and evaluations render with exact shared evidence links',async()=>{
   const {AnalysisNarrative,AuthProvider}=await load('../AnalysisNarrative.tsx','../../auth/context.tsx')
   const assessment = {codigo_severidad:'S3',severidad_preliminar:'Alta',prioridad_investigacion:'alta',confianza_evaluacion:{nivel:'alta'}}
+  const removed=[
+    {title:'Evaluación técnica',paragraphs:['Fundamento de la sección retirada'],columns:['Factor retirado'],rows:[['Fila de evaluación retirada']]},
+    {title:'Correlación contextual',paragraphs:['Explicación de correlación retirada'],columns:['Relación retirada'],rows:[['Sesión retirada']]},
+    {title:'Observables por función',paragraphs:['Descripción de observables retirada'],columns:['Clasificación retirada'],rows:[['Observable retirado']]},
+  ]
   const sections=[
-    {title:'Impacto CIA',paragraphs:['Resultado acotado #9234567890123456'],columns:['Dimensión'],rows:[['Integridad']]},
+    ...removed,
+    {title:'Impacto CIA',paragraphs:['Afectación sin acreditar'],columns:['Dimensión'],rows:[['Integridad']]},
+    {title:'Cronología estructurada',paragraphs:['La sucesión temporal no establece causalidad.'],columns:[],rows:[]},
+    {title:'Hallazgos que sustentan la severidad',paragraphs:['Bloque retirado'],columns:[],rows:[]},
+    {title:'Metadatos técnicos',paragraphs:['Metadatos retirados'],columns:[],rows:[]},
+    {title:'Conclusiones del análisis',paragraphs:['Resultado acotado en el sistema señuelo #9234567890123456'],columns:[],rows:[]},
     {title:'Asociaciones contextuales',paragraphs:[],columns:['Sesión asociada','Eventos de sesión asociada'],rows:[['related-session','#33']]},
   ]
-  const result={id_analisis:'analysis',id_sesion:'session',resumen:'Síntesis validada',mensaje_error:null,
+  const result={id_analisis:'analysis',id_sesion:'session',resumen:'Síntesis validada en el servidor señuelo',mensaje_error:null,
     salvaguardas:[{id:'task-id',title:'Auditar permisos',rows:[['Código','SG-00001'],['Riesgo inicial técnico','Alto'],['Evidencia','#33']]}],
     resultado_estructurado:{version_esquema:1,evaluacion_amenaza:assessment,informe:{
       contexto:'Captura del sensor',fases:[{fase:'Consultas de descubrimiento',orden:2,
@@ -75,11 +85,24 @@ test('versioned summary and evaluations render with exact shared evidence links'
         observado:'Se solicitó consultar el directorio de trabajo.',interpretacion:'Propósito literal',resultado:'Solicitud',eventos:[]}],
       hipotesis:[],conclusion:'Conclusión citada',limitaciones:[],recomendaciones:[]
     }},presentacion_analitica:sections}
-  const html=renderToStaticMarkup(createElement(MemoryRouter,null,createElement(AuthProvider,null,createElement(AnalysisNarrative,{analysis:result}))))
-  assert.match(html,/Síntesis validada/)
+  const render=analysis=>renderToStaticMarkup(createElement(MemoryRouter,null,createElement(AuthProvider,null,createElement(AnalysisNarrative,{analysis}))))
+  const html=render(result)
+  const historical=render({...result,resultado_estructurado:undefined})
+  for(const view of [html,historical]){
+    for(const section of removed)for(const text of [section.title,...section.paragraphs,...section.columns,...section.rows.flat()]){
+      assert.equal(view.includes(text),false,text)
+    }
+    assert.match(view,/Asociaciones contextuales/)
+    assert.match(view,/Ficha de propuesta de salvaguarda/)
+    assert.match(view,/href="\/sesiones\/related-session\?evento=33"/)
+  }
+  assert.doesNotMatch(render({...result,presentacion_analitica:removed}),/session-evaluation/)
+  assert.equal(result.presentacion_analitica.length,sections.length)
+  assert.match(html,/Síntesis validada en el servidor monitoreado/)
+  assert.equal(result.resumen,'Síntesis validada en el servidor señuelo')
   assert.match(html,/S3 · Alta/)
   assert.match(html,/class="badge analysis-severity" data-severity="S3"/)
-  assert.match(html,/Impacto CIA/)
+  assert.doesNotMatch(html,/honeypot|señuelo|Impacto CIA|Afectación sin acreditar|Cronología estructurada|La sucesión temporal|Hallazgos que sustentan la severidad|Metadatos técnicos/i)
   assert.match(html,/2\. Consultas de descubrimiento/)
   assert.match(html,/Solicitud documentada/)
   assert.match(html,/dateTime="2026-11-26T12:00:00Z"/)

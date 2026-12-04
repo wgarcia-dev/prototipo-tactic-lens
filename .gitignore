@@ -22,11 +22,15 @@ frontend/.env
 *.dump.json
 *.auth.env
 restored-db.env
+runtime.env
 *.private.sql
 archive-inspection.sql
 *.fernet
 *.sqlite3
 *.key
+*.log
+*.tmp
+*.zip
 # Exportaciones operativas de Cowrie.
 /eventos_json_50.json
 /datasets/cowrie_sesiones_*.csv

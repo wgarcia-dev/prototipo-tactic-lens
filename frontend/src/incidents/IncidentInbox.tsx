@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react'
 import {Bell,X} from 'lucide-react'
 import {Link,useLocation} from 'react-router-dom'
-import {api,ApiError,mutate} from '../auth/client'
+import {api,ApiError,mutate} from '../presentation/analysisApi'
 import {useMonitorQuery} from '../monitoring/Realtime'
 
 const DOMAINS=['avisos_incidentes'] as const

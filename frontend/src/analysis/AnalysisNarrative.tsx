@@ -3,6 +3,7 @@ import {BookOpen, Compass, GitBranch, Search, ShieldAlert, Fingerprint, ShieldCh
 import {Link} from 'react-router-dom'
 import {enrichmentStatusLabel,eventEvidencePath} from './ioc/iocEvidence'
 import {IncidentAssessment, type Assessment} from './IncidentAssessment'
+import {analysisPresentation} from '../presentation/analysisText'
 
 type AnalyticalSection = {title:string; paragraphs:string[]; columns:string[]; rows:string[][]};
 type Severity = 'S0'|'S1'|'S2'|'S3'|'S4'|'No evaluable';
@@ -82,7 +83,7 @@ function EvidencedText({value, session}: {value:string; session:string}) {
 }
 
 function EvaluationSections({sections, session}: {sections:AnalyticalSection[]; session:string}) {
-  return <div className="session-findings">
+  return <div className="session-findings session-evaluation">
     {sections.map(section => <details key={section.title}>
       <summary className="cursor-pointer font-semibold">{section.title}</summary>
       <div className="p-2 space-y-2">
@@ -101,7 +102,17 @@ function EvaluationSections({sections, session}: {sections:AnalyticalSection[]; 
   </div>;
 }
 
-export function AnalysisNarrative({analysis}: {analysis: Narrative}) {
+const hiddenSections = new Set([
+  'riesgo técnico potencial y riesgo organizacional','impacto cia','afectación sin acreditar',
+  'alcance pendiente de corroboración','hallazgos que sustentan la severidad','cronología estructurada',
+  'la sucesión temporal no establece causalidad','metadatos técnicos',
+  'evaluación técnica','correlación contextual','observables por función',
+])
+
+export function AnalysisNarrative({analysis:original}: {analysis: Narrative}) {
+  const analysis = analysisPresentation(original);
+  const visibleSections = analysis.presentacion_analitica?.filter(section =>
+    !hiddenSections.has(section.title.trim().toLowerCase())) ?? [];
   const assessment = analysis.resultado_estructurado?.evaluacion_amenaza;
   const report = analysis.resultado_estructurado?.informe;
   const context = analysis.resultado_estructurado?.contexto_observado;
@@ -135,18 +146,18 @@ export function AnalysisNarrative({analysis}: {analysis: Narrative}) {
       {assessment.prioridad_investigacion && <span className="badge">Prioridad {assessment.prioridad_investigacion}</span>}
       <span className="badge">Confianza {assessment.confianza_evaluacion.nivel}</span>
     </div>}
-    {analysis.presentacion_analitica?.length ? <EvaluationSections sections={analysis.presentacion_analitica} session={analysis.id_sesion}/> : null}
+    {!!visibleSections.length && <EvaluationSections sections={visibleSections} session={analysis.id_sesion}/>}
     {report && !assessment && <p className="muted text-xs">Resultado histórico. Conserva la interpretación de su versión original.</p>}
 
     {report ? <>
       {context && <dl className="grid grid-cols-2 lg:grid-cols-4 gap-x-4 gap-y-3 border-y line py-3 text-xs">
         <div><dt className="muted">Eventos examinados</dt><dd className="font-semibold">{context.eventos}</dd></div>
         <div><dt className="muted">Comandos registrados</dt><dd className="font-semibold">{context.comandos}</dd></div>
-        <div><dt className="muted">Autenticaciones en Cowrie</dt><dd>{context.autenticaciones_exitosas} exitosas · {context.autenticaciones_fallidas} fallidas</dd></div>
+        <div><dt className="muted">Autenticaciones registradas</dt><dd>{context.autenticaciones_exitosas} aceptadas · {context.autenticaciones_fallidas} fallidas</dd></div>
         <div><dt className="muted">Ventana observada</dt><dd>{context.duracion_observada_segundos.toLocaleString('es-EC', {maximumFractionDigits: 2})} s</dd></div>
       </dl>}
       <div className="session-findings">
-      {!analysis.presentacion_analitica?.some(section => section.title === 'Conclusiones del análisis') && <details>
+      {!visibleSections.some(section => section.title === 'Conclusiones del análisis') && <details>
         <summary className="cursor-pointer font-semibold"><BookOpen size={18} aria-hidden/>Conclusión del análisis</summary>
         <p className="whitespace-pre-wrap break-words">{report.conclusion}</p>
       </details>}

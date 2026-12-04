@@ -158,7 +158,7 @@ def main():
         import paramiko
     except ImportError:
         parser.error(
-            'Falta Paramiko. Instale con .\\.venv\\Scripts\\python.exe -m pip install "paramiko>=3.4,<5"'
+            'Falta Paramiko. Ejecute scripts/windows/setup/Preparar-NuevaPC.ps1'
         )
     run_id = datetime.now(timezone.utc).strftime("TL-%Y%m%dT%H%M%SZ-") + uuid4().hex[:8]
     output = ROOT / ".local/pruebas-cowrie" / run_id
